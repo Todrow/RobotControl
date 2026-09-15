@@ -90,3 +90,16 @@
 378	4407	8111686702593384	CMakeFiles/control.dir/control/ui/map_view.cpp.obj	c5b0000ce6eeb56e
 354	5264	8111686702353277	CMakeFiles/control.dir/control/ui/main_window.cpp.obj	cc63ff787a593ef2
 5264	5588	8111686751449300	control.exe	8a871713e0326b17
+39	1067	8111696842236344	robot-build/CMakeFiles/robot.dir/control/auto/path_follower.cpp.obj	1a9de9938f20b807
+52	1490	8111696842366450	robot-build/CMakeFiles/robot.dir/control/auto/goto_point.cpp.obj	1629fa0914f7e0bb
+46	2864	8111696842306405	robot-build/CMakeFiles/robot.dir/control/auto/explore.cpp.obj	fb38f0a8988ebf17
+66	3285	8111696842506379	robot-build/CMakeFiles/robot.dir/systems/rpi/link/telemetry_link.cpp.obj	395ab3573dc8db09
+30	3315	8111696842146346	robot-build/CMakeFiles/robot.dir/control_loop.cpp.obj	78c6bb3c99b058f6
+25	3376	8111696842096331	robot-build/CMakeFiles/robot.dir/options.cpp.obj	6ecf0aa544940a32
+59	3520	8111696842436388	robot-build/CMakeFiles/robot.dir/control/auto/autonomy.cpp.obj	2374a6772104cfb7
+81	3522	8111696842656390	robot-build/CMakeFiles/robot.dir/systems/rpi/camera/camera_stream.cpp.obj	5840b68828cfbdcb
+73	3702	8111696842576455	robot-build/CMakeFiles/robot.dir/systems/rpi/link/map_link.cpp.obj	a29e94a5994ba325
+35	3874	8111696842196335	robot-build/CMakeFiles/robot.dir/control/auto/slam.cpp.obj	fd56dc6671f3f1b3
+88	3988	8111696842726418	robot-build/CMakeFiles/robot.dir/systems/rpi/lidar/lidar_reader.cpp.obj	f21531a541f496b8
+18	4661	8111696842026310	robot-build/CMakeFiles/robot.dir/main.cpp.obj	e5b53e984058bbcd
+4661	4841	8111696888454117	robot.exe	11ce71ecab36611
