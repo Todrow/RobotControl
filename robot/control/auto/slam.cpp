@@ -337,6 +337,17 @@ bool Slam::update(const LaserScan& scan) {
     return true;
 }
 
+void Slam::reset() {
+    grid_ = OccupancyGrid();
+    pose_ = Pose2D{};
+    field_.clear();
+    coarse_.clear();
+    known_.clear();
+    coarse_known_.clear();
+    score_ = 0.0f;
+    started_ = false;
+}
+
 void runSlam(const RobotOptions& options, RobotState& state) {
     if (!options.slam.enabled) {
         std::printf("[slam] disabled; no map is built\n");
@@ -356,6 +367,18 @@ void runSlam(const RobotOptions& options, RobotState& state) {
     int rejected_in_a_row = 0;
 
     while (state.running.load()) {
+        if (state.slam_reset_requested.exchange(false)) {
+            slam.reset();
+            state.map.clear();
+            // Drop the scan the previous map was waiting on as well. Its stamp
+            // is still in the future relative to nothing, and re-matching it
+            // would seed the new map from a revolution taken before the operator
+            // asked for a clean start.
+            last_stamp = std::chrono::steady_clock::time_point{};
+            rejected_in_a_row = 0;
+            std::printf("[slam] reset: map cleared, robot is the new origin\n");
+        }
+
         if (!state.scans.since(last_stamp, scan)) {
             // No new revolution yet. Poll well inside one lidar period so a scan
             // is never left sitting while the robot keeps moving.

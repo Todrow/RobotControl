@@ -29,6 +29,15 @@ constexpr uint16_t MSG_MODE = 2;
 // point, so asking for the mode and asking for the point cannot be two
 // messages that could arrive apart.
 constexpr uint16_t MSG_GOAL = 3;
+// Control -> robot. No body: throw the map away and start mapping from here.
+//
+// The map frame is pinned to wherever the robot was when SLAM started, and
+// without loop closure the drift in it only ever grows. Once the map has folded
+// -- a corridor matched onto itself, a room drawn twice -- nothing downstream can
+// recover: every pose, every goal and every route is expressed in a frame that
+// no longer matches the building. Starting over is the only repair, so it is a
+// button rather than a restart of the whole robot.
+constexpr uint16_t MSG_RESET = 4;
 
 // What the robot is ACTUALLY doing, reported back in every map frame. The
 // operator can cancel autonomy just by touching the stick, and the button on

@@ -50,6 +50,7 @@ template <> constexpr inline auto MainWindow::qt_create_metaobjectdata<qt_meta_t
         "connected",
         "onTelemetryStatus",
         "onExploreClicked",
+        "onResetSlamClicked",
         "onMapToggled",
         "onMapFrame",
         "MapFrame",
@@ -83,24 +84,26 @@ template <> constexpr inline auto MainWindow::qt_create_metaobjectdata<qt_meta_t
         }}),
         // Slot 'onExploreClicked'
         QtMocHelpers::SlotData<void()>(11, 2, QMC::AccessPrivate, QMetaType::Void),
-        // Slot 'onMapToggled'
+        // Slot 'onResetSlamClicked'
         QtMocHelpers::SlotData<void()>(12, 2, QMC::AccessPrivate, QMetaType::Void),
+        // Slot 'onMapToggled'
+        QtMocHelpers::SlotData<void()>(13, 2, QMC::AccessPrivate, QMetaType::Void),
         // Slot 'onMapFrame'
-        QtMocHelpers::SlotData<void(MapFrame)>(13, 2, QMC::AccessPrivate, QMetaType::Void, {{
-            { 0x80000000 | 14, 15 },
+        QtMocHelpers::SlotData<void(MapFrame)>(14, 2, QMC::AccessPrivate, QMetaType::Void, {{
+            { 0x80000000 | 15, 16 },
         }}),
         // Slot 'onMapStatus'
-        QtMocHelpers::SlotData<void(bool)>(16, 2, QMC::AccessPrivate, QMetaType::Void, {{
+        QtMocHelpers::SlotData<void(bool)>(17, 2, QMC::AccessPrivate, QMetaType::Void, {{
             { QMetaType::Bool, 9 },
         }}),
         // Slot 'onGoalPicked'
-        QtMocHelpers::SlotData<void(float, float)>(17, 2, QMC::AccessPrivate, QMetaType::Void, {{
-            { QMetaType::Float, 18 }, { QMetaType::Float, 19 },
+        QtMocHelpers::SlotData<void(float, float)>(18, 2, QMC::AccessPrivate, QMetaType::Void, {{
+            { QMetaType::Float, 19 }, { QMetaType::Float, 20 },
         }}),
         // Slot 'onGoalCleared'
-        QtMocHelpers::SlotData<void()>(20, 2, QMC::AccessPrivate, QMetaType::Void),
-        // Slot 'tick'
         QtMocHelpers::SlotData<void()>(21, 2, QMC::AccessPrivate, QMetaType::Void),
+        // Slot 'tick'
+        QtMocHelpers::SlotData<void()>(22, 2, QMC::AccessPrivate, QMetaType::Void),
     };
     QtMocHelpers::UintData qt_properties {
     };
@@ -130,12 +133,13 @@ void MainWindow::qt_static_metacall(QObject *_o, QMetaObject::Call _c, int _id, 
         case 3: _t->onCommandStatus((*reinterpret_cast<std::add_pointer_t<bool>>(_a[1]))); break;
         case 4: _t->onTelemetryStatus((*reinterpret_cast<std::add_pointer_t<bool>>(_a[1]))); break;
         case 5: _t->onExploreClicked(); break;
-        case 6: _t->onMapToggled(); break;
-        case 7: _t->onMapFrame((*reinterpret_cast<std::add_pointer_t<MapFrame>>(_a[1]))); break;
-        case 8: _t->onMapStatus((*reinterpret_cast<std::add_pointer_t<bool>>(_a[1]))); break;
-        case 9: _t->onGoalPicked((*reinterpret_cast<std::add_pointer_t<float>>(_a[1])),(*reinterpret_cast<std::add_pointer_t<float>>(_a[2]))); break;
-        case 10: _t->onGoalCleared(); break;
-        case 11: _t->tick(); break;
+        case 6: _t->onResetSlamClicked(); break;
+        case 7: _t->onMapToggled(); break;
+        case 8: _t->onMapFrame((*reinterpret_cast<std::add_pointer_t<MapFrame>>(_a[1]))); break;
+        case 9: _t->onMapStatus((*reinterpret_cast<std::add_pointer_t<bool>>(_a[1]))); break;
+        case 10: _t->onGoalPicked((*reinterpret_cast<std::add_pointer_t<float>>(_a[1])),(*reinterpret_cast<std::add_pointer_t<float>>(_a[2]))); break;
+        case 11: _t->onGoalCleared(); break;
+        case 12: _t->tick(); break;
         default: ;
         }
     }
@@ -149,7 +153,7 @@ void MainWindow::qt_static_metacall(QObject *_o, QMetaObject::Call _c, int _id, 
                 *reinterpret_cast<QMetaType *>(_a[0]) = QMetaType::fromType< proto::Telemetry >(); break;
             }
             break;
-        case 7:
+        case 8:
             switch (*reinterpret_cast<int*>(_a[1])) {
             default: *reinterpret_cast<QMetaType *>(_a[0]) = QMetaType(); break;
             case 0:
@@ -179,14 +183,14 @@ int MainWindow::qt_metacall(QMetaObject::Call _c, int _id, void **_a)
     if (_id < 0)
         return _id;
     if (_c == QMetaObject::InvokeMetaMethod) {
-        if (_id < 12)
+        if (_id < 13)
             qt_static_metacall(this, _c, _id, _a);
-        _id -= 12;
+        _id -= 13;
     }
     if (_c == QMetaObject::RegisterMethodArgumentMetaType) {
-        if (_id < 12)
+        if (_id < 13)
             qt_static_metacall(this, _c, _id, _a);
-        _id -= 12;
+        _id -= 13;
     }
     return _id;
 }

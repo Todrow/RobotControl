@@ -154,6 +154,14 @@ public:
         snapshot_ = std::move(snapshot);
     }
 
+    // Forget the published map. Called when SLAM is reset: the old snapshot is
+    // expressed in a frame that no longer exists, and serving it until the next
+    // scan arrives would hand the planner a pose from the previous world.
+    void clear() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        snapshot_.reset();
+    }
+
     // Null until SLAM has produced its first map.
     std::shared_ptr<const MapSnapshot> snapshot() const {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -281,6 +289,14 @@ struct RobotState {
 
     GoalRequest goal_request;  // map channel -> autonomy
     PlanState plan;            // autonomy  -> map channel
+
+    // Set by the map channel, consumed by the SLAM thread: throw the map away
+    // and start again from where the robot is standing.
+    //
+    // A flag rather than a call, because only the SLAM thread may touch the grid
+    // -- a reset performed from the socket thread would be rewriting the map out
+    // from under a scan being matched against it.
+    std::atomic<bool> slam_reset_requested{false};
 
     // Operator asks (map channel), control loop decides and publishes. Autonomy
     // also asks, for the one thing only it can know: that it has arrived, or

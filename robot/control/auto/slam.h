@@ -37,6 +37,15 @@ public:
     // makes every later match worse.
     bool update(const LaserScan& scan);
 
+    // Throw the map away and start again, with the robot back at the origin.
+    //
+    // Everything derived from the grid goes with it -- the likelihood fields, the
+    // known mask, the match score -- because a field left over from the old map
+    // would have the very next scan matched against a room that is no longer
+    // there. `started_` going false is what makes the next scan a first scan:
+    // accepted without matching, and used to seed the new map.
+    void reset();
+
     const Pose2D& pose() const noexcept { return pose_; }
     const OccupancyGrid& grid() const noexcept { return grid_; }
     float matchScore() const noexcept { return score_; }

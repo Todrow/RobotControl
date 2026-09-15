@@ -43,6 +43,7 @@ private slots:
     void onCommandStatus(bool connected);
     void onTelemetryStatus(bool connected);
     void onExploreClicked();
+    void onResetSlamClicked();
     void onMapToggled();
     void onMapFrame(MapFrame frame);
     void onMapStatus(bool connected);
@@ -83,6 +84,7 @@ private:
     QPushButton* connect_button_ = nullptr;
     QPushButton* explore_button_ = nullptr;
     QPushButton* map_button_ = nullptr;
+    QPushButton* reset_button_ = nullptr;
     QTimer* tick_timer_ = nullptr;
 
     QElapsedTimer uptime_;

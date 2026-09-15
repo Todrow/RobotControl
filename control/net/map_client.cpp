@@ -65,6 +65,26 @@ bool MapClient::sendMode() {
     return false;
 }
 
+void MapClient::requestResetSlam() {
+    std::lock_guard<std::mutex> lock(mtx_);
+    reset_pending_ = true;
+    // Everything queued behind it refers to the map being thrown away.
+    goal_pending_ = false;
+    mode_pending_ = false;
+    want_explore_ = false;
+}
+
+bool MapClient::sendReset() {
+    {
+        std::lock_guard<std::mutex> lock(mtx_);
+        if (!reset_pending_) return true;
+        reset_pending_ = false;
+    }
+    mapproto::FrameHeader header{mapproto::MSG_RESET, 0};
+    // Dropped rather than re-armed if the socket died: see requestResetSlam().
+    return conn_.sendAll(&header, sizeof(header)) == TcpConnection::Result::Ok;
+}
+
 bool MapClient::sendGoal() {
     mapproto::GoalBody body{};
     {
@@ -83,6 +103,9 @@ bool MapClient::sendGoal() {
 }
 
 void MapClient::sendPendingRequests() {
+    // The reset first: it cancels the other two, and anything that slipped in
+    // beside it belongs to the map about to be discarded.
+    if (!sendReset()) return;
     if (!sendMode()) return;
     sendGoal();
 }
@@ -165,6 +188,7 @@ void MapClient::loop() {
                 std::lock_guard<std::mutex> lock(mtx_);
                 mode_pending_ = true;
                 goal_pending_ = false;
+                reset_pending_ = false;
             }
             continue;
         }

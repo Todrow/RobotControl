@@ -6,6 +6,7 @@
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMessageBox>
 #include <QMouseEvent>
 #include <QPushButton>
 #include <QSpinBox>
@@ -137,6 +138,9 @@ void MainWindow::buildConnectBar() {
     map_button_ = new QPushButton(QStringLiteral("Map"), bar_);
     map_button_->setCheckable(true);
     connect(map_button_, &QPushButton::clicked, this, &MainWindow::onMapToggled);
+    reset_button_ = new QPushButton(QStringLiteral("Reset SLAM"), bar_);
+    reset_button_->setEnabled(false);
+    connect(reset_button_, &QPushButton::clicked, this, &MainWindow::onResetSlamClicked);
 
     auto* layout = new QHBoxLayout(bar_);
     layout->setContentsMargins(10, 6, 10, 6);
@@ -154,6 +158,7 @@ void MainWindow::buildConnectBar() {
     layout->addWidget(connect_button_);
     layout->addWidget(explore_button_);
     layout->addWidget(map_button_);
+    layout->addWidget(reset_button_);
     bar_->adjustSize();
     bar_->show();
 }
@@ -252,6 +257,7 @@ void MainWindow::showEvent(QShowEvent* event) {
 }
 
 void MainWindow::updateExploreButton() {
+    if (reset_button_) reset_button_->setEnabled(map_link_up_);
     if (!explore_button_) return;
     explore_button_->setEnabled(map_link_up_);
     // Three states, one button: it offers to stop whatever the robot is doing on
@@ -273,6 +279,28 @@ void MainWindow::onExploreClicked() {
         map_button_->setChecked(true);
         onMapToggled();
     }
+}
+
+void MainWindow::onResetSlamClicked() {
+    // Ask first. The map is minutes of driving, the button sits next to Explore,
+    // and there is no undo -- the grid is gone the moment the robot acts on it.
+    const auto answer = QMessageBox::question(
+        this, QStringLiteral("Reset SLAM"),
+        QStringLiteral("Throw away the map and start again from where the robot is standing?"
+                       "\n\nAutonomy stops and the robot goes back to manual."),
+        QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+    video_widget_->setFocus();  // the dialog took it
+    if (answer != QMessageBox::Yes) return;
+
+    map_client_.requestResetSlam();
+    // Drop what is on screen now rather than leaving the old map up until the
+    // robot has rebuilt one: it is about to stop meaning anything.
+    if (map_view_) {
+        map_view_->clearMap();
+        map_view_->clearPendingGoal();
+    }
+    mode_ = mapproto::MODE_MANUAL;
+    updateExploreButton();
 }
 
 void MainWindow::onGoalPicked(float x, float y) {

@@ -140,6 +140,20 @@ bool handleRequest(net::Socket& client, const mapproto::FrameHeader& header, Rob
         return true;
     }
 
+    if (header.type == mapproto::MSG_RESET && header.length == 0) {
+        // Autonomy has to stop first, and it stops by being handed back rather
+        // than by being told to pause: a goal and a route are coordinates in the
+        // frame that is about to be thrown away, and driving the remains of a
+        // plan through a new map is how a robot walks into a wall it can no
+        // longer see. The operator asked for a clean start, so they get one in
+        // manual.
+        state.mode_requested.store(ControlMode::Manual);
+        state.goal_request.clear();
+        state.slam_reset_requested.store(true);
+        std::printf("[map] operator requested SLAM RESET\n");
+        return true;
+    }
+
     std::fprintf(stderr, "[map] unexpected frame type %u length %u; closing\n",
                  static_cast<unsigned>(header.type), static_cast<unsigned>(header.length));
     return false;

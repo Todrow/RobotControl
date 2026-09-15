@@ -62,6 +62,13 @@ public:
     // send the robot off to a place chosen minutes ago.
     void requestGoal(float x, float y);
 
+    // Throw the map away and start mapping from where the robot is standing.
+    //
+    // Not re-sent on reconnect, for the same reason a goal is not: it is a thing
+    // the operator did at a moment, looking at a map that is gone by the time
+    // the link comes back. Re-firing it would wipe whatever was mapped since.
+    void requestResetSlam();
+
 signals:
     void mapReceived(MapFrame map);
     void statusChanged(bool connected);
@@ -75,6 +82,7 @@ private:
     void sendPendingRequests();
     bool sendMode();
     bool sendGoal();
+    bool sendReset();
 
     TcpConnection conn_;
 
@@ -84,6 +92,7 @@ private:
     bool want_explore_ = false;
     bool mode_pending_ = false;
     bool goal_pending_ = false;
+    bool reset_pending_ = false;
     float goal_x_ = 0.0f;
     float goal_y_ = 0.0f;
 
