@@ -1,5 +1,6 @@
 #pragma once
-// The autonomy channel: map and pose out, mode requests in. TCP, port 5004.
+// The autonomy channel: map, pose and plan out, mode and goal requests in.
+// TCP, port 5004.
 //
 // Separate from protocol.h on purpose. That one carries fixed-size structs with
 // no framing at all -- a reader takes exactly sizeof(T) bytes -- which works
@@ -19,10 +20,22 @@ namespace mapproto {
 
 constexpr uint16_t MAP_PORT = 5004;
 
-// Robot -> control. One complete map, sent a couple of times a second.
+// Robot -> control. One complete map plus what autonomy is doing about it.
 constexpr uint16_t MSG_MAP = 1;
-// Control -> robot. One byte: 1 starts exploring, 0 stops.
+// Control -> robot. One byte: MODE_MANUAL or MODE_EXPLORE.
 constexpr uint16_t MSG_MODE = 2;
+// Control -> robot. GoalBody: drive to this world point. Entering "go there" is
+// a goal, not a mode toggle -- there is no such thing as MODE_GOTO without a
+// point, so asking for the mode and asking for the point cannot be two
+// messages that could arrive apart.
+constexpr uint16_t MSG_GOAL = 3;
+
+// What the robot is ACTUALLY doing, reported back in every map frame. The
+// operator can cancel autonomy just by touching the stick, and the button on
+// screen has to follow the robot rather than the other way round.
+constexpr uint8_t MODE_MANUAL = 0;
+constexpr uint8_t MODE_EXPLORE = 1;
+constexpr uint8_t MODE_GOTO = 2;
 
 // Every frame starts with this. `length` counts the payload only.
 #pragma pack(push, 1)
@@ -31,7 +44,8 @@ struct FrameHeader {
     uint32_t length;
 };
 
-// Fixed part of MSG_MAP; the run-length encoded cells follow it.
+// Fixed part of MSG_MAP. The run-length encoded cells follow it, and after
+// those, `path_points` waypoints.
 struct MapHeader {
     float pose_x;
     float pose_y;
@@ -40,10 +54,15 @@ struct MapHeader {
     float resolution;   // metres per cell
     uint16_t cells;     // grid is cells x cells, origin at its centre
     uint32_t runs;      // number of (value, count) pairs that follow
-    // What the robot is ACTUALLY doing, not what was last asked of it. The
-    // operator can cancel autonomy just by touching the stick, and the button on
-    // screen has to follow the robot rather than the other way round.
-    uint8_t exploring;
+    uint8_t mode;       // MODE_MANUAL / MODE_EXPLORE / MODE_GOTO
+    // Where autonomy is heading and how it means to get there. Sent so the
+    // operator sees the route rather than guessing from the robot's heading --
+    // a robot that turns away from the goal to go round a wall looks broken
+    // until you can see the path it is following.
+    uint8_t have_goal;
+    float goal_x;
+    float goal_y;
+    uint16_t path_points;
 };
 
 // One run of identical cells. 0 = unknown, 1 = free, 2 = occupied.
@@ -51,15 +70,34 @@ struct CellRun {
     uint8_t value;
     uint16_t count;
 };
+
+// One waypoint of the planned route, in map-frame metres.
+struct PathPoint {
+    float x;
+    float y;
+};
+
+// Body of MSG_GOAL: where the operator tapped, in map-frame metres.
+struct GoalBody {
+    float x;
+    float y;
+};
 #pragma pack(pop)
 
 static_assert(sizeof(FrameHeader) == 6);
-static_assert(sizeof(MapHeader) == 27);
+static_assert(sizeof(MapHeader) == 38);
 static_assert(sizeof(CellRun) == 3);
+static_assert(sizeof(PathPoint) == 8);
+static_assert(sizeof(GoalBody) == 8);
 
 constexpr uint8_t CELL_UNKNOWN = 0;
 constexpr uint8_t CELL_FREE = 1;
 constexpr uint8_t CELL_OCCUPIED = 2;
+
+// A route across a 40 m map is hundreds of cells long, and the operator cannot
+// see the difference between every cell and every fourth. Thinning to this many
+// keeps the frame small enough that the map stays the thing being sent.
+constexpr uint16_t MAX_PATH_POINTS = 256;
 
 // A partly explored 400x400 map is mostly one long run of unknown, so this
 // turns 160 KB into a few kilobytes. Worst case -- a checkerboard -- it would

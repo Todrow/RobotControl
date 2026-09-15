@@ -157,9 +157,9 @@ bool parseOptions(int argc, char* argv[], RobotOptions& options) {
                 }
                 options.slam.min_score = fraction;
             } else if (name == "--explore-speed") {
-                options.explore.speed = fraction;
+                options.autonomy.speed = fraction;
             } else {
-                options.explore.robot_radius_m = fraction;
+                options.autonomy.robot_radius_m = fraction;
             }
         } else if (name == "--camera") {
             if (!integerOption(name, value, 0, 255, options.camera_index)) return false;

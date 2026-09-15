@@ -13,7 +13,7 @@
 
 #include <gst/gst.h>
 
-#include "control/auto/explore.h"
+#include "control/auto/autonomy.h"
 #include "control/auto/slam.h"
 #include "control_loop.h"
 #include "options.h"
@@ -139,7 +139,7 @@ int main(int argc, char* argv[]) {
     std::thread video;
     std::thread lidar;
     std::thread slam;
-    std::thread explorer;
+    std::thread autonomy;
     std::thread mapping;
     try {
         control = std::thread([&] {
@@ -157,8 +157,8 @@ int main(int argc, char* argv[]) {
         slam = std::thread([&] {
             runSafely("slam", state, [&] { runSlam(options, state); });
         });
-        explorer = std::thread([&] {
-            runSafely("explore", state, [&] { runExplorer(options, state); });
+        autonomy = std::thread([&] {
+            runSafely("autonomy", state, [&] { runAutonomy(options, state); });
         });
         mapping = std::thread([&] {
             runSafely("map", state, [&] { runMapLink(options, state); });
@@ -175,7 +175,7 @@ int main(int argc, char* argv[]) {
     if (video.joinable()) video.join();
     if (lidar.joinable()) lidar.join();
     if (slam.joinable()) slam.join();
-    if (explorer.joinable()) explorer.join();
+    if (autonomy.joinable()) autonomy.join();
     if (mapping.joinable()) mapping.join();
 
     gst_deinit();

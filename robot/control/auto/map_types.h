@@ -18,6 +18,15 @@ struct Pose2D {
     float theta = 0.0f;
 };
 
+// A place in the map frame, in metres. Lives here rather than in the planner
+// because everything downstream of planning passes these around -- the path
+// follower, the blackboard, the map channel -- and none of those should have to
+// include a search algorithm to name a point.
+struct WorldPoint {
+    float x = 0.0f;
+    float y = 0.0f;
+};
+
 // What one cell is known to be. Unknown is not Free: it is the whole point of
 // exploring, and treating it as free would send the robot through walls it has
 // not seen yet.

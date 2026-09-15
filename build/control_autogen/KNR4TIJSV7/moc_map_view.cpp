@@ -38,10 +38,24 @@ template <> constexpr inline auto MapView::qt_create_metaobjectdata<qt_meta_tag_
 {
     namespace QMC = QtMocConstants;
     QtMocHelpers::StringRefStorage qt_stringData {
-        "MapView"
+        "MapView",
+        "goalPicked",
+        "",
+        "x",
+        "y",
+        "goalCleared",
+        "clicked"
     };
 
     QtMocHelpers::UintData qt_methods {
+        // Signal 'goalPicked'
+        QtMocHelpers::SignalData<void(float, float)>(1, 2, QMC::AccessPublic, QMetaType::Void, {{
+            { QMetaType::Float, 3 }, { QMetaType::Float, 4 },
+        }}),
+        // Signal 'goalCleared'
+        QtMocHelpers::SignalData<void()>(5, 2, QMC::AccessPublic, QMetaType::Void),
+        // Signal 'clicked'
+        QtMocHelpers::SignalData<void()>(6, 2, QMC::AccessPublic, QMetaType::Void),
     };
     QtMocHelpers::UintData qt_properties {
     };
@@ -63,10 +77,22 @@ Q_CONSTINIT const QMetaObject MapView::staticMetaObject = { {
 void MapView::qt_static_metacall(QObject *_o, QMetaObject::Call _c, int _id, void **_a)
 {
     auto *_t = static_cast<MapView *>(_o);
-    (void)_t;
-    (void)_c;
-    (void)_id;
-    (void)_a;
+    if (_c == QMetaObject::InvokeMetaMethod) {
+        switch (_id) {
+        case 0: _t->goalPicked((*reinterpret_cast<std::add_pointer_t<float>>(_a[1])),(*reinterpret_cast<std::add_pointer_t<float>>(_a[2]))); break;
+        case 1: _t->goalCleared(); break;
+        case 2: _t->clicked(); break;
+        default: ;
+        }
+    }
+    if (_c == QMetaObject::IndexOfMethod) {
+        if (QtMocHelpers::indexOfMethod<void (MapView::*)(float , float )>(_a, &MapView::goalPicked, 0))
+            return;
+        if (QtMocHelpers::indexOfMethod<void (MapView::*)()>(_a, &MapView::goalCleared, 1))
+            return;
+        if (QtMocHelpers::indexOfMethod<void (MapView::*)()>(_a, &MapView::clicked, 2))
+            return;
+    }
 }
 
 const QMetaObject *MapView::metaObject() const
@@ -85,6 +111,36 @@ void *MapView::qt_metacast(const char *_clname)
 int MapView::qt_metacall(QMetaObject::Call _c, int _id, void **_a)
 {
     _id = QWidget::qt_metacall(_c, _id, _a);
+    if (_id < 0)
+        return _id;
+    if (_c == QMetaObject::InvokeMetaMethod) {
+        if (_id < 3)
+            qt_static_metacall(this, _c, _id, _a);
+        _id -= 3;
+    }
+    if (_c == QMetaObject::RegisterMethodArgumentMetaType) {
+        if (_id < 3)
+            *reinterpret_cast<QMetaType *>(_a[0]) = QMetaType();
+        _id -= 3;
+    }
     return _id;
+}
+
+// SIGNAL 0
+void MapView::goalPicked(float _t1, float _t2)
+{
+    QMetaObject::activate<void>(this, &staticMetaObject, 0, nullptr, _t1, _t2);
+}
+
+// SIGNAL 1
+void MapView::goalCleared()
+{
+    QMetaObject::activate(this, &staticMetaObject, 1, nullptr);
+}
+
+// SIGNAL 2
+void MapView::clicked()
+{
+    QMetaObject::activate(this, &staticMetaObject, 2, nullptr);
 }
 QT_WARNING_POP

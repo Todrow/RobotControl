@@ -1,10 +1,13 @@
 // Standalone explorer test: hand-built maps, no robot and no SLAM.
 //   c++ -std=c++17 -O2 -Wall -Wextra -Wpedantic -Icommon -Irobot
-//       tests/test_explore.cpp robot/control/auto/explore.cpp -o /tmp/t -pthread && /tmp/t
+//       tests/test_explore.cpp robot/control/auto/explore.cpp
+//       robot/control/auto/planner.cpp robot/control/auto/path_follower.cpp
+//       -o /tmp/t -pthread && /tmp/t
 //
-// Checks the two things that made the real robot spin on the spot: that a single
-// stray unknown cell is not treated as somewhere worth driving to, and that a
-// goal once chosen is kept instead of being re-picked every cycle.
+// Checks the things that made the real robot spin on the spot: that a single
+// stray unknown cell is not treated as somewhere worth driving to, that a goal
+// once chosen is kept instead of being re-picked every cycle, and that of two
+// equally good ways out the one straight ahead wins.
 #include "control/auto/explore.h"
 
 #include <cmath>
@@ -65,7 +68,12 @@ float distance(const WorldPoint& a, float x, float y) {
 }  // namespace
 
 int main() {
-    ExploreOptions options;
+    AutonomyOptions options;
+    // Re-plan on every step. Left at the real 700 ms these tests would run
+    // faster than the period and never plan twice, so "the goal is not
+    // re-picked" would pass without the commit logic ever being asked.
+    options.replan_period_ms = 0;
+    options.min_replan_period_ms = 0;
     Explorer explorer(options, 0.22f);
 
     MapSnapshot snapshot = roomWithDoorAndSpeck();

@@ -46,6 +46,8 @@ private slots:
     void onMapToggled();
     void onMapFrame(MapFrame frame);
     void onMapStatus(bool connected);
+    void onGoalPicked(float x, float y);
+    void onGoalCleared();
     void tick();  // telemetry staleness + link quality
 
 private:
@@ -91,6 +93,6 @@ private:
     bool telemetry_up_ = false;
     bool mouse_captured_ = false;
     // What the ROBOT reports it is doing, not what the button last asked for.
-    bool exploring_ = false;
+    uint8_t mode_ = mapproto::MODE_MANUAL;
     bool map_link_up_ = false;
 };

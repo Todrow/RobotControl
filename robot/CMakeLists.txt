@@ -27,7 +27,11 @@ add_executable(robot
     control_loop.cpp
     control/manual/teleop.cpp
     control/auto/slam.cpp
+    control/auto/planner.cpp
+    control/auto/path_follower.cpp
     control/auto/explore.cpp
+    control/auto/goto_point.cpp
+    control/auto/autonomy.cpp
     supervisor/recovery.cpp
     systems/rpi/link/command_link.cpp
     systems/rpi/link/telemetry_link.cpp

@@ -16,6 +16,7 @@
 #include <mutex>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "protocol.h"
 #include "control/auto/map_types.h"
@@ -23,12 +24,13 @@
 #include "systems/rpi/lidar/lidar_distances.h"
 #include "systems/rpi/lidar/scan.h"
 
-// Who is driving. The control loop is the only writer: a button on the operator
-// side is a *request* (RobotState::explore_requested), never the mode itself, so
-// there is one place that decides and one place that acts.
+// Who is driving. The control loop is the only writer of `mode`: a button or a
+// tap on the operator side is a *request* (RobotState::mode_requested), never
+// the mode itself, so there is one place that decides and one place that acts.
 enum class ControlMode : uint8_t {
     Manual = 0,
     Explore = 1,
+    Goto = 2,
 };
 
 // Latest obstacle verdict: the lidar thread writes, the control loop and
@@ -154,6 +156,72 @@ private:
     bool have_command_ = false;
 };
 
+// A place the operator tapped on the map. Written by the map channel, taken by
+// the autonomy thread.
+//
+// Latched, not queued: if two taps arrive between two autonomy cycles, the
+// second one is the one the operator wants. A queue would send the robot to a
+// place it has already been told to forget about.
+class GoalRequest {
+public:
+    void post(const WorldPoint& point) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        point_ = point;
+        pending_ = true;
+    }
+
+    void clear() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        pending_ = false;
+    }
+
+    // True once per posted point, and only for the newest one.
+    bool take(WorldPoint& out) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!pending_) return false;
+        out = point_;
+        pending_ = false;
+        return true;
+    }
+
+private:
+    mutable std::mutex mutex_;
+    WorldPoint point_;
+    bool pending_ = false;
+};
+
+// Where autonomy is heading and how it means to get there.
+struct AutonomyPlan {
+    bool have_goal = false;
+    WorldPoint goal;
+    std::vector<WorldPoint> path;
+};
+
+// Written by the autonomy thread, read by the map channel. Sent to the operator
+// because a robot that turns away from its goal to get round a wall looks broken
+// until you can see the route it is following.
+class PlanState {
+public:
+    void publish(AutonomyPlan next) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        plan_ = std::move(next);
+    }
+
+    void clear() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        plan_ = AutonomyPlan{};
+    }
+
+    AutonomyPlan get() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return plan_;
+    }
+
+private:
+    mutable std::mutex mutex_;
+    AutonomyPlan plan_;
+};
+
 struct RobotState {
     std::atomic<bool> running{true};
     std::atomic<bool> failed{false};
@@ -163,8 +231,13 @@ struct RobotState {
     MapState map;             // SLAM  -> explorer, map channel
     AutonomyState autonomy;   // explorer -> control loop
 
-    // Operator asks (map channel), control loop decides and publishes.
-    std::atomic<bool> explore_requested{false};
+    GoalRequest goal_request;  // map channel -> autonomy
+    PlanState plan;            // autonomy  -> map channel
+
+    // Operator asks (map channel), control loop decides and publishes. Autonomy
+    // also asks, for the one thing only it can know: that it has arrived, or
+    // that there is no route, and the robot should be handed back.
+    std::atomic<ControlMode> mode_requested{ControlMode::Manual};
     std::atomic<ControlMode> mode{ControlMode::Manual};
 
     // Written by the control loop after a successful servo write, read by

@@ -51,6 +51,7 @@ C:/Users/Aleksandr/Documents/PetProjects/Rcontrol/RobotControl/build/control_aut
   C:/msys64/ucrt64/include/c++/16.2.0/bits/localefwd.h \
   C:/msys64/ucrt64/include/c++/16.2.0/bits/memory_resource.h \
   C:/msys64/ucrt64/include/c++/16.2.0/bits/memoryfwd.h \
+  C:/msys64/ucrt64/include/c++/16.2.0/bits/monostate.h \
   C:/msys64/ucrt64/include/c++/16.2.0/bits/move.h \
   C:/msys64/ucrt64/include/c++/16.2.0/bits/nested_exception.h \
   C:/msys64/ucrt64/include/c++/16.2.0/bits/new_allocator.h \
@@ -153,6 +154,8 @@ C:/Users/Aleksandr/Documents/PetProjects/Rcontrol/RobotControl/build/control_aut
   C:/msys64/ucrt64/include/c++/16.2.0/numeric \
   C:/msys64/ucrt64/include/c++/16.2.0/optional \
   C:/msys64/ucrt64/include/c++/16.2.0/pstl/execution_defs.h \
+  C:/msys64/ucrt64/include/c++/16.2.0/pstl/glue_algorithm_defs.h \
+  C:/msys64/ucrt64/include/c++/16.2.0/pstl/glue_memory_defs.h \
   C:/msys64/ucrt64/include/c++/16.2.0/pstl/glue_numeric_defs.h \
   C:/msys64/ucrt64/include/c++/16.2.0/pstl/pstl_config.h \
   C:/msys64/ucrt64/include/c++/16.2.0/ratio \
@@ -212,6 +215,8 @@ C:/Users/Aleksandr/Documents/PetProjects/Rcontrol/RobotControl/build/control_aut
   C:/msys64/ucrt64/include/pthread_unistd.h \
   C:/msys64/ucrt64/include/qt6/QtCore/QMetaType \
   C:/msys64/ucrt64/include/qt6/QtCore/QObject \
+  C:/msys64/ucrt64/include/qt6/QtCore/QPointF \
+  C:/msys64/ucrt64/include/qt6/QtCore/QRect \
   C:/msys64/ucrt64/include/qt6/QtCore/q17memory.h \
   C:/msys64/ucrt64/include/qt6/QtCore/q20bit.h \
   C:/msys64/ucrt64/include/qt6/QtCore/q20functional.h \

@@ -75,6 +75,13 @@ MainWindow::MainWindow(QWidget* parent)
     map_view_ = new MapView(this);
     map_view_->setAttribute(Qt::WA_NativeWindow);
     map_view_->hide();  // off until the operator asks for it
+    connect(map_view_, &MapView::goalPicked, this, &MainWindow::onGoalPicked);
+    connect(map_view_, &MapView::goalCleared, this, &MainWindow::onGoalCleared);
+    // The map is a native window, so clicking it takes keyboard focus at the
+    // operating system level regardless of Qt focus policy. Handing focus
+    // straight back is what keeps the driving keys alive while the operator
+    // picks destinations.
+    connect(map_view_, &MapView::clicked, this, [this] { video_widget_->setFocus(); });
 
     connect(&conn_, &ConnectionManager::commandStatusChanged, this, &MainWindow::onCommandStatus,
             Qt::QueuedConnection);
@@ -192,6 +199,14 @@ void MainWindow::onPowerChanged(int percent) {
 void MainWindow::layoutOverlays() {
     if (!video_widget_) return;
     const QRect area = video_widget_->geometry();
+    // The map first, so everything raised after it lands on top. It covers the
+    // whole picture, and panels the operator still has to reach -- the connect
+    // bar, the power dial, the HUD -- would otherwise be underneath it.
+    if (map_view_) {
+        map_view_->setGeometry(area);
+        map_view_->raise();
+        map_view_->update();
+    }
     if (bar_) {
         bar_->move(area.left() + kMargin, area.top() + kMargin);
         bar_->raise();
@@ -200,14 +215,6 @@ void MainWindow::layoutOverlays() {
         power_panel_->move(area.right() - power_panel_->width() - kMargin,
                            area.top() + (area.height() - power_panel_->height()) / 2);
         power_panel_->raise();
-    }
-    if (map_view_) {
-        const int width = area.width() / 2;
-        const int height = area.height() / 2;
-        map_view_->resize(width, height);
-        map_view_->move(area.left() + kMargin, area.top() + (area.height() - height) / 2);
-        map_view_->raise();
-        map_view_->update();
     }
     if (hud_) {
         hud_->move(area.left() + kMargin, area.bottom() - hud_->height() - kMargin);
@@ -247,20 +254,37 @@ void MainWindow::showEvent(QShowEvent* event) {
 void MainWindow::updateExploreButton() {
     if (!explore_button_) return;
     explore_button_->setEnabled(map_link_up_);
-    explore_button_->setText(exploring_ ? QStringLiteral("Stop") : QStringLiteral("Explore"));
+    // Three states, one button: it offers to stop whatever the robot is doing on
+    // its own, and to start exploring when it is doing nothing.
+    explore_button_->setText(mode_ == mapproto::MODE_MANUAL ? QStringLiteral("Explore")
+                                                            : QStringLiteral("Stop"));
 }
 
 void MainWindow::onExploreClicked() {
     // Ask for the opposite of what the robot says it is doing. The button never
-    // holds a state of its own: the robot's next frame is what flips the label,
-    // so a request that does not take effect cannot leave the two disagreeing.
-    map_client_.requestExplore(!exploring_);
+    // holds a state of its own: the robot next frame is what flips the label, so
+    // a request that does not take effect cannot leave the two disagreeing.
+    const bool idle = mode_ == mapproto::MODE_MANUAL;
+    map_client_.requestExplore(idle);
+    if (map_view_) map_view_->clearPendingGoal();
     // Showing the map when autonomy starts saves the operator a click at exactly
     // the moment they want to watch where the robot goes.
-    if (!exploring_ && map_button_ && !map_button_->isChecked()) {
+    if (idle && map_button_ && !map_button_->isChecked()) {
         map_button_->setChecked(true);
         onMapToggled();
     }
+}
+
+void MainWindow::onGoalPicked(float x, float y) {
+    map_client_.requestGoal(x, y);
+    video_widget_->setFocus();  // keep the keys driving
+}
+
+void MainWindow::onGoalCleared() {
+    // Cancelling a destination means handing the robot back, which is the same
+    // thing as asking it to stop exploring.
+    map_client_.requestExplore(false);
+    video_widget_->setFocus();
 }
 
 void MainWindow::onMapToggled() {
@@ -271,19 +295,19 @@ void MainWindow::onMapToggled() {
 }
 
 void MainWindow::onMapFrame(MapFrame frame) {
-    exploring_ = frame.exploring;
-    if (map_view_) {
-        map_view_->setExploring(frame.exploring);
-        map_view_->setMap(frame);
-    }
+    mode_ = frame.mode;
+    if (map_view_) map_view_->setMap(frame);
     updateExploreButton();
 }
 
 void MainWindow::onMapStatus(bool connected) {
     map_link_up_ = connected;
     if (!connected) {
-        exploring_ = false;
-        if (map_view_) map_view_->clearMap();
+        mode_ = mapproto::MODE_MANUAL;
+        if (map_view_) {
+            map_view_->clearMap();
+            map_view_->clearPendingGoal();
+        }
     }
     if (map_view_) map_view_->setLinkStatus(connected);
     updateExploreButton();
@@ -396,6 +420,10 @@ void MainWindow::handleKey(QKeyEvent* event, bool pressed) {
     const int vk = virtualKey(event);
     const bool handled = pressed ? input_.keyPress(vk, event->isAutoRepeat())
                                  : input_.keyRelease(vk);
+    // Touching a driving key cancels autonomy -- the ROBOT does that, the moment
+    // a non-zero command reaches it, and the next map frame reports the new mode.
+    // All there is to do here is stop drawing a destination nobody is driving to.
+    if (handled && pressed && map_view_) map_view_->clearPendingGoal();
     if (handled) return;
     if (pressed)
         QMainWindow::keyPressEvent(event);

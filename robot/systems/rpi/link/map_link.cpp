@@ -10,12 +10,21 @@
 
 namespace {
 
-// Twice a second. The map is for the operator's eyes, not for control, and a
+// Twice a second. The map is for the operator eyes, not for control, and a
 // 400x400 grid does not change meaningfully faster than that.
 constexpr auto kMapPeriod = std::chrono::milliseconds(500);
-// How long to wait on an incoming mode byte before going back to sending. Short
-// enough that a button press is acted on within one frame.
+// How long to wait on an incoming request before going back to sending. Short
+// enough that a button press or a tap is acted on within one frame.
 constexpr auto kPollTimeout = std::chrono::milliseconds(20);
+
+uint8_t wireMode(ControlMode mode) noexcept {
+    switch (mode) {
+        case ControlMode::Explore: return mapproto::MODE_EXPLORE;
+        case ControlMode::Goto: return mapproto::MODE_GOTO;
+        case ControlMode::Manual: break;
+    }
+    return mapproto::MODE_MANUAL;
+}
 
 // Grid -> the three-state cells the wire format carries. The log-odds detail is
 // deliberately dropped: the operator needs to see wall / floor / unseen, and
@@ -36,8 +45,31 @@ std::vector<uint8_t> flatten(const OccupancyGrid& grid) {
     return cells;
 }
 
-std::vector<uint8_t> buildFrame(const MapSnapshot& snapshot, bool exploring) {
+// Every Nth waypoint, plus the last one. A route across the map is hundreds of
+// 10 cm cells long and the operator cannot see the difference; the last point
+// is kept unconditionally because that is where the line has to end for the
+// drawn route to reach the goal marker.
+std::vector<mapproto::PathPoint> thin(const std::vector<WorldPoint>& path) {
+    std::vector<mapproto::PathPoint> points;
+    if (path.empty()) return points;
+    const size_t stride =
+        (path.size() + mapproto::MAX_PATH_POINTS - 1) / mapproto::MAX_PATH_POINTS;
+    for (size_t i = 0; i < path.size(); i += stride) points.push_back({path[i].x, path[i].y});
+    const WorldPoint& last = path.back();
+    if (!points.empty() && points.back().x == last.x && points.back().y == last.y) return points;
+    // Overwrite rather than append once the array is full, so the count the
+    // reader validates against can never be exceeded by one.
+    if (points.size() < mapproto::MAX_PATH_POINTS)
+        points.push_back({last.x, last.y});
+    else
+        points.back() = {last.x, last.y};
+    return points;
+}
+
+std::vector<uint8_t> buildFrame(const MapSnapshot& snapshot, ControlMode mode,
+                                const AutonomyPlan& plan) {
     const std::vector<mapproto::CellRun> runs = mapproto::encodeRuns(flatten(snapshot.grid));
+    const std::vector<mapproto::PathPoint> path = thin(plan.path);
 
     mapproto::MapHeader header{};
     header.pose_x = snapshot.pose.x;
@@ -47,9 +79,14 @@ std::vector<uint8_t> buildFrame(const MapSnapshot& snapshot, bool exploring) {
     header.resolution = OccupancyGrid::kResolution;
     header.cells = static_cast<uint16_t>(OccupancyGrid::kCells);
     header.runs = static_cast<uint32_t>(runs.size());
-    header.exploring = exploring ? 1 : 0;
+    header.mode = wireMode(mode);
+    header.have_goal = plan.have_goal ? 1 : 0;
+    header.goal_x = plan.goal.x;
+    header.goal_y = plan.goal.y;
+    header.path_points = static_cast<uint16_t>(path.size());
 
-    const size_t payload = sizeof(header) + runs.size() * sizeof(mapproto::CellRun);
+    const size_t payload = sizeof(header) + runs.size() * sizeof(mapproto::CellRun) +
+                           path.size() * sizeof(mapproto::PathPoint);
     mapproto::FrameHeader frame{mapproto::MSG_MAP, static_cast<uint32_t>(payload)};
 
     std::vector<uint8_t> bytes;
@@ -59,9 +96,53 @@ std::vector<uint8_t> buildFrame(const MapSnapshot& snapshot, bool exploring) {
     offset += sizeof(frame);
     std::memcpy(bytes.data() + offset, &header, sizeof(header));
     offset += sizeof(header);
-    if (!runs.empty())
-        std::memcpy(bytes.data() + offset, runs.data(), runs.size() * sizeof(mapproto::CellRun));
+    if (!runs.empty()) {
+        const size_t size = runs.size() * sizeof(mapproto::CellRun);
+        std::memcpy(bytes.data() + offset, runs.data(), size);
+        offset += size;
+    }
+    if (!path.empty())
+        std::memcpy(bytes.data() + offset, path.data(), path.size() * sizeof(mapproto::PathPoint));
     return bytes;
+}
+
+// One request from the operator. False means the frame was malformed and the
+// connection has to come down -- there is no resynchronisation in a stream with
+// no message boundaries beyond the lengths themselves.
+bool handleRequest(net::Socket& client, const mapproto::FrameHeader& header, RobotState& state) {
+    if (header.type == mapproto::MSG_MODE && header.length == 1) {
+        uint8_t wanted = 0;
+        if (net::recvExact(client.get(), &wanted, sizeof(wanted),
+                           net::Clock::now() + std::chrono::seconds(1),
+                           state.running) != net::IoResult::Ok)
+            return false;
+        // A request, not a decision: the control loop reads this and decides, so
+        // the operator taking the stick still wins.
+        state.mode_requested.store(wanted == mapproto::MODE_EXPLORE ? ControlMode::Explore
+                                                                   : ControlMode::Manual);
+        std::printf("[map] operator requested %s\n",
+                    wanted == mapproto::MODE_EXPLORE ? "EXPLORE" : "MANUAL");
+        return true;
+    }
+
+    if (header.type == mapproto::MSG_GOAL && header.length == sizeof(mapproto::GoalBody)) {
+        mapproto::GoalBody body{};
+        if (net::recvExact(client.get(), &body, sizeof(body),
+                           net::Clock::now() + std::chrono::seconds(1),
+                           state.running) != net::IoResult::Ok)
+            return false;
+        // The point first, the mode second. Autonomy reads them in that order
+        // too, so there is no instant at which it is in Goto with nowhere named.
+        state.goal_request.post(WorldPoint{body.x, body.y});
+        state.mode_requested.store(ControlMode::Goto);
+        std::printf("[map] operator requested GOTO (%+.2f, %+.2f)\n",
+                    static_cast<double>(body.x), static_cast<double>(body.y));
+        return true;
+    }
+
+    std::fprintf(stderr, "[map] unexpected frame type %u length %u; closing\n",
+                 static_cast<unsigned>(header.type), static_cast<unsigned>(header.length));
+    return false;
 }
 
 }  // namespace
@@ -94,29 +175,13 @@ void runMapLink(const RobotOptions& options, RobotState& state) {
 
         auto next_map = net::Clock::now();
         while (state.running.load()) {
-            // Mode requests first: a button press should not wait behind a map.
+            // Requests first: a button press should not wait behind a map.
             mapproto::FrameHeader header{};
             const auto received = net::recvExact(client.get(), &header, sizeof(header),
                                                  net::Clock::now() + kPollTimeout, state.running);
             if (received == net::IoResult::Closed || received == net::IoResult::Error) break;
             if (received == net::IoResult::Stopped) break;
-            if (received == net::IoResult::Ok) {
-                if (header.type != mapproto::MSG_MODE || header.length != 1) {
-                    std::fprintf(stderr, "[map] unexpected frame type %u length %u; closing\n",
-                                 static_cast<unsigned>(header.type),
-                                 static_cast<unsigned>(header.length));
-                    break;
-                }
-                uint8_t wanted = 0;
-                const auto body =
-                    net::recvExact(client.get(), &wanted, sizeof(wanted),
-                                   net::Clock::now() + std::chrono::seconds(1), state.running);
-                if (body != net::IoResult::Ok) break;
-                // A request, not a decision: the control loop reads this and
-                // decides, so the operator taking the stick still wins.
-                state.explore_requested.store(wanted != 0);
-                std::printf("[map] operator requested %s\n", wanted ? "EXPLORE" : "MANUAL");
-            }
+            if (received == net::IoResult::Ok && !handleRequest(client, header, state)) break;
 
             if (net::Clock::now() < next_map) continue;
             next_map = net::Clock::now() + kMapPeriod;
@@ -124,7 +189,7 @@ void runMapLink(const RobotOptions& options, RobotState& state) {
             const auto snapshot = state.map.snapshot();
             if (!snapshot) continue;  // SLAM has not produced a map yet.
             const std::vector<uint8_t> bytes =
-                buildFrame(*snapshot, state.mode.load() == ControlMode::Explore);
+                buildFrame(*snapshot, state.mode.load(), state.plan.get());
             const auto sent =
                 net::sendExact(client.get(), bytes.data(), bytes.size(),
                                net::Clock::now() + std::chrono::seconds(2), state.running);
@@ -135,6 +200,6 @@ void runMapLink(const RobotOptions& options, RobotState& state) {
             }
         }
         std::printf("[map] operator disconnected: %s%s\n", peer.c_str(),
-                    state.mode.load() == ControlMode::Explore ? " (still exploring)" : "");
+                    state.mode.load() != ControlMode::Manual ? " (still driving itself)" : "");
     }
 }

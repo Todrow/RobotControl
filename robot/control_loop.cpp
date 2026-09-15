@@ -70,15 +70,23 @@ bool serviceRecovery(DisconnectRecovery& recovery, DriveController& drive,
     return true;
 }
 
-// The operator asked for autonomy, or dropped it. Publishing the mode here, in
-// the one thread that acts on it, keeps "who is driving" a single decision
-// rather than a race between the button and the explorer.
+const char* modeName(ControlMode mode) noexcept {
+    switch (mode) {
+        case ControlMode::Explore: return "EXPLORE";
+        case ControlMode::Goto: return "GOTO";
+        case ControlMode::Manual: break;
+    }
+    return "MANUAL";
+}
+
+// Somebody asked for autonomy, or dropped it. Publishing the mode here, in the
+// one thread that acts on it, keeps "who is driving" a single decision rather
+// than a race between the button, the map and the planner.
 void applyModeRequest(RobotState& state) {
-    const ControlMode wanted =
-        state.explore_requested.load() ? ControlMode::Explore : ControlMode::Manual;
+    const ControlMode wanted = state.mode_requested.load();
     if (state.mode.load() == wanted) return;
     state.mode.store(wanted);
-    std::printf("[cmd] mode: %s\n", wanted == ControlMode::Explore ? "EXPLORE" : "MANUAL");
+    std::printf("[cmd] mode: %s\n", modeName(wanted));
 }
 
 // Any real movement command from the operator takes the robot back. Grabbing the
@@ -87,10 +95,10 @@ void applyModeRequest(RobotState& state) {
 // to stop politely. A STOP or a camera-only frame is not a grab: the controller
 // sends those continuously whether or not anyone is touching the keys.
 bool operatorTookOver(const OperatorIntent& intent, RobotState& state) {
-    if (state.mode.load() != ControlMode::Explore) return false;
+    if (state.mode.load() == ControlMode::Manual) return false;
     if (intent.drive.direction == proto::Direction::STOP || intent.drive.speed <= 0.0f)
         return false;
-    state.explore_requested.store(false);
+    state.mode_requested.store(ControlMode::Manual);
     state.mode.store(ControlMode::Manual);
     std::printf("[cmd] mode: MANUAL (operator took over)\n");
     return true;
@@ -117,7 +125,7 @@ void runControlLoop(const RobotOptions& options, RobotState& state, VideoTarget&
 
     while (state.running.load()) {
         applyModeRequest(state);
-        const bool autonomous = state.mode.load() == ControlMode::Explore;
+        const bool autonomous = state.mode.load() != ControlMode::Manual;
 
         // Wake up for whichever comes first: a controller, or the next thing the
         // robot has to do on its own. Reconnecting has to stay possible
@@ -186,7 +194,7 @@ void runControlLoop(const RobotOptions& options, RobotState& state, VideoTarget&
             const OperatorIntent intent = intentFrom(frame);
             operatorTookOver(intent, state);
             applyModeRequest(state);
-            const bool driving_itself = state.mode.load() == ControlMode::Explore;
+            const bool driving_itself = state.mode.load() != ControlMode::Manual;
 
             // The camera always follows the operator, in either mode: watching
             // where the robot is going is not the same as steering it.
@@ -228,14 +236,14 @@ void runControlLoop(const RobotOptions& options, RobotState& state, VideoTarget&
         // is meant to carry on without a controller, and stopping here would
         // fight the explorer for the UART.
         state.clearAppliedCamera();
-        const bool still_autonomous = state.mode.load() == ControlMode::Explore;
+        const bool still_autonomous = state.mode.load() != ControlMode::Manual;
         const bool drive_stopped = still_autonomous || drive.stop();
         const auto stopped_at = net::Clock::now();
         video_target.clearPeer();
         const bool servos_released = servos.release();
         if (!drive_stopped || !servos_released) state.abort();
         std::printf("[cmd] control disconnected: %s%s\n", link.peer().c_str(),
-                    still_autonomous ? " (still exploring)" : "");
+                    still_autonomous ? " (still driving itself)" : "");
 
         // Arm only once after a real driving session, and never in autonomy --
         // the manoeuvre would back the robot into whatever the explorer was

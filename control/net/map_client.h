@@ -21,10 +21,18 @@ struct MapFrame {
     float pose_y = 0.0f;
     float pose_theta = 0.0f;
     float match_score = 0.0f;
-    bool exploring = false;
+    // What the robot is doing, not what was last asked of it.
+    uint8_t mode = mapproto::MODE_MANUAL;
+    // Where autonomy is heading and the route it means to take. Drawn so the
+    // operator can see why the robot is turning away from its goal to get round
+    // a wall, instead of concluding it has lost the plot.
+    bool have_goal = false;
+    float goal_x = 0.0f;
+    float goal_y = 0.0f;
+    std::vector<mapproto::PathPoint> path;
 };
 
-// The autonomy link: receives maps, sends the explore request.
+// The autonomy link: receives maps, sends mode and goal requests.
 //
 // Its own connection on its own port, deliberately separate from the command
 // and telemetry links: if this one drops, or the robot was built without it,
@@ -46,6 +54,14 @@ public:
     // button always means what it says.
     void requestExplore(bool enabled);
 
+    // Ask the robot to drive to one point on the map, in map-frame metres.
+    //
+    // Unlike the mode request this is NOT re-sent on reconnect. A mode is a
+    // standing wish; a tap is a thing the operator did at a moment, against a
+    // map that has moved on since. Re-firing it after the link came back would
+    // send the robot off to a place chosen minutes ago.
+    void requestGoal(float x, float y);
+
 signals:
     void mapReceived(MapFrame map);
     void statusChanged(bool connected);
@@ -56,7 +72,9 @@ private:
 
     void loop();
     bool readFrame();
-    void sendPendingRequest();
+    void sendPendingRequests();
+    bool sendMode();
+    bool sendGoal();
 
     TcpConnection conn_;
 
@@ -64,7 +82,10 @@ private:
     std::string host_;
     uint16_t port_ = 0;
     bool want_explore_ = false;
-    bool request_pending_ = false;
+    bool mode_pending_ = false;
+    bool goal_pending_ = false;
+    float goal_x_ = 0.0f;
+    float goal_y_ = 0.0f;
 
     std::atomic<bool> running_{false};
     std::atomic<bool> connected_{false};

@@ -5,15 +5,10 @@
 #include <cstdio>
 #include <deque>
 
-#include "systems/rpi/link/socket_utils.h"
-
 namespace {
 
 constexpr float kPi = 3.14159265358979f;
-
-// How far ahead on the path to aim. Too short and the robot wobbles chasing the
-// point under its own nose; too long and it cuts corners into walls.
-constexpr float kLookaheadM = 0.35f;
+constexpr float kCellArea = OccupancyGrid::kResolution * OccupancyGrid::kResolution;
 
 float wrapAngle(float radians) noexcept {
     while (radians > kPi) radians -= 2.0f * kPi;
@@ -23,120 +18,133 @@ float wrapAngle(float radians) noexcept {
 
 proto::DriveCommand stop() noexcept { return {proto::Direction::STOP, 0.0f}; }
 
-bool isFrontier(const OccupancyGrid& grid, int cx, int cy) {
-    if (grid.cell(cx, cy) != Cell::Free) return false;
-    for (int oy = -1; oy <= 1; ++oy)
-        for (int ox = -1; ox <= 1; ++ox)
-            if (grid.cell(cx + ox, cy + oy) == Cell::Unknown) return true;
-    return false;
-}
+// One frontier group that survived every filter, ready to be compared.
+struct Candidate {
+    float value = 0.0f;
+    int goal = -1;    // where the robot would stand
+    int centre = -1;  // the group centre, which is what gets blacklisted
+    float travel = 0.0f;
+    float area = 0.0f;
+};
 
 }  // namespace
 
 void Explorer::reset() {
-    path_.clear();
-    next_point_ = 0;
+    follower_.clear();
     have_goal_ = false;
     finished_ = false;
     planned_at_ = {};
     goal_distance_at_choice_ = 0.0f;
     goal_chosen_at_ = {};
+    rejected_.clear();
 }
 
-void Explorer::buildDrivable(const OccupancyGrid& grid) {
-    const int cells = OccupancyGrid::kCells;
-    drivable_.assign(static_cast<size_t>(cells) * cells, 0);
+void Explorer::markFrontiers(const OccupancyGrid& grid) {
+    const int cells = planner::CostGrid::side();
+    frontier_.assign(static_cast<size_t>(planner::CostGrid::count()), 0);
 
-    for (int cy = 0; cy < cells; ++cy)
-        for (int cx = 0; cx < cells; ++cx)
-            if (grid.cell(cx, cy) == Cell::Free)
-                drivable_[static_cast<size_t>(cy) * cells + cx] = 1;
-
-    // Erase everything within the robot radius of a wall. Doing this on the map
-    // instead of inside the planner means the path is safe by construction --
-    // there is no "did we remember to check clearance" question at a later step.
-    const int margin = static_cast<int>(options_.robot_radius_m / OccupancyGrid::kResolution + 0.5f);
-    if (margin <= 0) return;
-    std::vector<uint8_t> inflated = drivable_;
     for (int cy = 0; cy < cells; ++cy) {
         for (int cx = 0; cx < cells; ++cx) {
-            if (grid.cell(cx, cy) != Cell::Occupied) continue;
-            for (int oy = -margin; oy <= margin; ++oy) {
-                for (int ox = -margin; ox <= margin; ++ox) {
-                    if (ox * ox + oy * oy > margin * margin) continue;
+            const int node = planner::CostGrid::node(cx, cy);
+            if (grid.cell(cx, cy) != Cell::Unknown) continue;
+            if (cost_.blocked(node) || !field_.reached(node)) continue;
+
+            // Touching known floor is what makes an unknown cell a frontier
+            // rather than just somewhere nobody has been. The floor cell has to
+            // be reachable too: unknown space on the far side of a wall in a
+            // sealed room borders floor the robot cannot get to, and chasing it
+            // would send the robot at the wall.
+            for (int oy = -1; oy <= 1 && !frontier_[static_cast<size_t>(node)]; ++oy) {
+                for (int ox = -1; ox <= 1; ++ox) {
                     const int nx = cx + ox;
                     const int ny = cy + oy;
                     if (!OccupancyGrid::inside(nx, ny)) continue;
-                    inflated[static_cast<size_t>(ny) * cells + nx] = 0;
+                    if (grid.cell(nx, ny) != Cell::Free) continue;
+                    const int neighbour = planner::CostGrid::node(nx, ny);
+                    if (cost_.blocked(neighbour) || !field_.reached(neighbour)) continue;
+                    frontier_[static_cast<size_t>(node)] = 1;
+                    break;
                 }
             }
         }
     }
-    drivable_.swap(inflated);
+}
+
+float Explorer::revealedArea(const OccupancyGrid& grid, const std::vector<int>& group) {
+    const int cap = static_cast<int>(kRevealedCapArea / kCellArea);
+    ++generation_;
+
+    std::deque<int> queue;
+    int counted = 0;
+    for (int node : group) {
+        if (visited_[static_cast<size_t>(node)] == generation_) continue;
+        visited_[static_cast<size_t>(node)] = generation_;
+        queue.push_back(node);
+        ++counted;
+    }
+
+    while (!queue.empty() && counted < cap) {
+        const int node = queue.front();
+        queue.pop_front();
+        const int cx = planner::CostGrid::cellX(node);
+        const int cy = planner::CostGrid::cellY(node);
+        for (int oy = -1; oy <= 1; ++oy) {
+            for (int ox = -1; ox <= 1; ++ox) {
+                const int nx = cx + ox;
+                const int ny = cy + oy;
+                if (!OccupancyGrid::inside(nx, ny)) continue;
+                if (grid.cell(nx, ny) != Cell::Unknown) continue;
+                const int next = planner::CostGrid::node(nx, ny);
+                // Not through the band inflation has cleared around every wall:
+                // that band is unknown at its outer edge all along the room, and
+                // a flood that used it would creep round the walls and report
+                // every gap as opening onto the whole map.
+                if (cost_.blocked(next)) continue;
+                if (visited_[static_cast<size_t>(next)] == generation_) continue;
+                visited_[static_cast<size_t>(next)] = generation_;
+                queue.push_back(next);
+                ++counted;
+            }
+        }
+    }
+    return static_cast<float>(counted) * kCellArea;
 }
 
 bool Explorer::planPath(const MapSnapshot& snapshot) {
-    const int cells = OccupancyGrid::kCells;
-    buildDrivable(snapshot.grid);
+    const int cells = planner::CostGrid::side();
+    visited_.assign(static_cast<size_t>(planner::CostGrid::count()), 0);
+    generation_ = 0;
 
     int start_x = 0;
     int start_y = 0;
     if (!OccupancyGrid::toCell(snapshot.pose.x, snapshot.pose.y, start_x, start_y)) return false;
+    const int start = planner::CostGrid::node(start_x, start_y);
 
-    // The robot sits where it sits: if inflation erased its own cell (hugging a
-    // wall), refusing to plan would strand it. Start the search there anyway and
-    // rely on the gate for safety on the way out.
-    std::vector<int> parent(static_cast<size_t>(cells) * cells, -1);
-    std::vector<int> steps(static_cast<size_t>(cells) * cells, 0);
-    std::deque<int> queue;
-    const int start = start_y * cells + start_x;
-    parent[static_cast<size_t>(start)] = start;
-    queue.push_back(start);
+    planner::sweep(cost_, start, options_.unknown_extra, options_.max_travel_m, field_);
+    markFrontiers(snapshot.grid);
 
-    // One full sweep, recording every reachable cell. Frontiers are collected as
-    // we go; the choice between them happens afterwards, when their sizes are
-    // known -- a decision that cannot be made while still walking.
-    std::vector<int> frontier_cells;
-    while (!queue.empty()) {
-        const int current = queue.front();
-        queue.pop_front();
-        const int cx = current % cells;
-        const int cy = current / cells;
-        if (isFrontier(snapshot.grid, cx, cy)) frontier_cells.push_back(current);
-
-        for (int oy = -1; oy <= 1; ++oy) {
-            for (int ox = -1; ox <= 1; ++ox) {
-                if (ox == 0 && oy == 0) continue;
-                const int nx = cx + ox;
-                const int ny = cy + oy;
-                if (!OccupancyGrid::inside(nx, ny)) continue;
-                const int next = ny * cells + nx;
-                if (parent[static_cast<size_t>(next)] >= 0) continue;
-                if (!drivable_[static_cast<size_t>(next)]) continue;
-                parent[static_cast<size_t>(next)] = current;
-                steps[static_cast<size_t>(next)] = steps[static_cast<size_t>(current)] + 1;
-                queue.push_back(next);
-            }
-        }
-    }
-
-    const auto reached = [&](int node) { return parent[static_cast<size_t>(node)] >= 0; };
-    const auto travel = [&](int node) {
-        return static_cast<float>(steps[static_cast<size_t>(node)]) * OccupancyGrid::kResolution;
-    };
-
-    const int reach_cells =
-        std::max(1, static_cast<int>(kGoalReachM / OccupancyGrid::kResolution + 0.5f));
+    // nearestOpen() is told to stay inside this, so a group centre that landed
+    // in a wall moves to the side of it the robot can actually drive to rather
+    // than whichever side happens to be nearer.
+    std::vector<uint8_t> reachable(static_cast<size_t>(planner::CostGrid::count()), 0);
+    for (int node = 0; node < planner::CostGrid::count(); ++node)
+        reachable[static_cast<size_t>(node)] = field_.reached(node) ? 1 : 0;
 
     // Is there still unexplored space next to this cell? The goal is a place to
     // STAND near a frontier, not the frontier cell itself, so asking whether the
     // goal is a frontier is the wrong question -- it never is, and asking it
-    // threw the goal away on the very next cycle, which is most of the reason
-    // the robot kept re-deciding where to go.
-    const auto stillWorthGoing = [&](int cx, int cy) {
-        for (int oy = -reach_cells; oy <= reach_cells; ++oy)
-            for (int ox = -reach_cells; ox <= reach_cells; ++ox)
-                if (isFrontier(snapshot.grid, cx + ox, cy + oy)) return true;
+    // threw the goal away on the very next cycle.
+    const auto stillWorthGoing = [&](int node) {
+        const int cx = planner::CostGrid::cellX(node);
+        const int cy = planner::CostGrid::cellY(node);
+        for (int oy = -kGoalSearchCells; oy <= kGoalSearchCells; ++oy) {
+            for (int ox = -kGoalSearchCells; ox <= kGoalSearchCells; ++ox) {
+                const int nx = cx + ox;
+                const int ny = cy + oy;
+                if (!OccupancyGrid::inside(nx, ny)) continue;
+                if (frontier_[static_cast<size_t>(planner::CostGrid::node(nx, ny))]) return true;
+            }
+        }
         return false;
     };
 
@@ -155,226 +163,164 @@ bool Explorer::planPath(const MapSnapshot& snapshot) {
             std::chrono::steady_clock::now() - goal_chosen_at_ >
             std::chrono::milliseconds(options_.goal_timeout_ms);
         if (!timed_out && OccupancyGrid::toCell(goal_.x, goal_.y, gx, gy)) {
-            const int node = gy * cells + gx;
-            const float remaining = travel(node);
-            if (reached(node) && stillWorthGoing(gx, gy) &&
-                remaining > options_.goal_tolerance_m &&
-                remaining > 0.5f * goal_distance_at_choice_)
+            const int node = planner::CostGrid::node(gx, gy);
+            if (field_.reached(node) && stillWorthGoing(node) &&
+                field_.travel(node) > options_.goal_tolerance_m &&
+                field_.travel(node) > 0.5f * goal_distance_at_choice_)
                 goal = node;
         }
     }
 
     if (goal < 0) {
-        // Group the frontier cells, so a single stray unknown cell cannot become
-        // a destination. Flood fill over the frontier set itself.
-        std::vector<uint8_t> is_frontier(static_cast<size_t>(cells) * cells, 0);
-        for (int node : frontier_cells) is_frontier[static_cast<size_t>(node)] = 1;
+        std::vector<uint8_t> grouped(static_cast<size_t>(planner::CostGrid::count()), 0);
+        std::vector<Candidate> candidates;
+        std::vector<int> group;
 
-        std::vector<uint8_t> seen(static_cast<size_t>(cells) * cells, 0);
-        std::vector<uint8_t> counted_unknown(static_cast<size_t>(cells) * cells, 0);
-        int best = -1;
-        float best_value = 0.0f;
-        float best_travel = 0.0f;
+        for (int seed = 0; seed < planner::CostGrid::count(); ++seed) {
+            if (!frontier_[static_cast<size_t>(seed)]) continue;
+            if (grouped[static_cast<size_t>(seed)]) continue;
 
-        for (int seed : frontier_cells) {
-            if (seen[static_cast<size_t>(seed)]) continue;
-            std::deque<int> group_queue{seed};
-            seen[static_cast<size_t>(seed)] = 1;
-            // What matters is how much unseen space this frontier opens up, not
-            // how many cells its border is made of. A single unknown cell in the
-            // middle of the floor is ringed by eight border cells, which sails
-            // past any threshold counted the naive way -- and that artefact is
-            // exactly what the robot kept driving at.
-            std::deque<int> unknown_queue;
-            int revealed = 0;
-            int nearest = -1;
-            float nearest_travel = 0.0f;
-
-            // The frontier cell itself is usually NOT somewhere the robot can
-            // stand: it sits against the unknown, and inflation has cleared a
-            // robot radius around every wall nearby. So the goal is the nearest
-            // reachable cell within arm's reach of the frontier. Without this the
-            // planner rejects every real doorway and concludes the room is fully
-            // explored while staring straight at the way out.
-            const auto consider = [&](int candidate) {
-                if (!reached(candidate)) return;
-                const float distance = travel(candidate);
-                if (nearest < 0 || distance < nearest_travel) {
-                    nearest = candidate;
-                    nearest_travel = distance;
-                }
-            };
-
-            while (!group_queue.empty()) {
-                const int node = group_queue.front();
-                group_queue.pop_front();
-                {
-                    const int fx = node % cells;
-                    const int fy = node / cells;
-                    for (int oy = -reach_cells; oy <= reach_cells; ++oy) {
-                        for (int ox = -reach_cells; ox <= reach_cells; ++ox) {
-                            const int nx = fx + ox;
-                            const int ny = fy + oy;
-                            if (!OccupancyGrid::inside(nx, ny)) continue;
-                            consider(ny * cells + nx);
-                        }
-                    }
-                }
-                const int cx = node % cells;
-                const int cy = node / cells;
+            // Connected component over the frontier cells themselves. The border
+            // of one opening is one group; the border of the next is another.
+            group.clear();
+            std::deque<int> queue{seed};
+            grouped[static_cast<size_t>(seed)] = 1;
+            long long sum_x = 0;
+            long long sum_y = 0;
+            while (!queue.empty()) {
+                const int node = queue.front();
+                queue.pop_front();
+                group.push_back(node);
+                const int cx = planner::CostGrid::cellX(node);
+                const int cy = planner::CostGrid::cellY(node);
+                sum_x += cx;
+                sum_y += cy;
                 for (int oy = -1; oy <= 1; ++oy) {
                     for (int ox = -1; ox <= 1; ++ox) {
                         const int nx = cx + ox;
                         const int ny = cy + oy;
-                        if (!OccupancyGrid::inside(nx, ny)) continue;
-                        const int next = ny * cells + nx;
-                        if (snapshot.grid.cell(nx, ny) == Cell::Unknown) {
-                            if (!counted_unknown[static_cast<size_t>(next)]) {
-                                counted_unknown[static_cast<size_t>(next)] = 1;
-                                unknown_queue.push_back(next);
-                                ++revealed;
-                            }
-                            continue;
-                        }
-                        if (seen[static_cast<size_t>(next)] || !is_frontier[static_cast<size_t>(next)])
-                            continue;
-                        seen[static_cast<size_t>(next)] = 1;
-                        group_queue.push_back(next);
+                        if (nx < 0 || nx >= cells || ny < 0 || ny >= cells) continue;
+                        const int next = planner::CostGrid::node(nx, ny);
+                        if (!frontier_[static_cast<size_t>(next)]) continue;
+                        if (grouped[static_cast<size_t>(next)]) continue;
+                        grouped[static_cast<size_t>(next)] = 1;
+                        queue.push_back(next);
                     }
                 }
             }
 
-            // How much is actually back there? Flood the unknown region behind
-            // the frontier, stopping once it is obviously worth going to. A
-            // doorway opens onto a whole room and hits the cap immediately; a
-            // gap between two lidar beams is one or two cells and stops there.
-            // Counting only the cells touching the frontier cannot tell those
-            // apart -- a 0.6 m doorway touches eleven, which is the same order
-            // as a handful of artefacts side by side.
-            const int revealed_cap = static_cast<int>(
-                kRevealedCapArea / (OccupancyGrid::kResolution * OccupancyGrid::kResolution));
-            while (!unknown_queue.empty() && revealed < revealed_cap) {
-                const int node = unknown_queue.front();
-                unknown_queue.pop_front();
-                const int cx = node % cells;
-                const int cy = node / cells;
-                for (int oy = -1; oy <= 1; ++oy) {
-                    for (int ox = -1; ox <= 1; ++ox) {
-                        const int nx = cx + ox;
-                        const int ny = cy + oy;
-                        if (!OccupancyGrid::inside(nx, ny)) continue;
-                        if (snapshot.grid.cell(nx, ny) != Cell::Unknown) continue;
-                        const int next = ny * cells + nx;
-                        if (counted_unknown[static_cast<size_t>(next)]) continue;
-                        counted_unknown[static_cast<size_t>(next)] = 1;
-                        unknown_queue.push_back(next);
-                        ++revealed;
-                    }
-                }
-            }
+            const int size = static_cast<int>(group.size());
+            const int centre_x = static_cast<int>(sum_x / size);
+            const int centre_y = static_cast<int>(sum_y / size);
+            const int centre = planner::CostGrid::node(centre_x, centre_y);
+            if (std::find(rejected_.begin(), rejected_.end(), centre) != rejected_.end()) continue;
 
-            const float cell_area = OccupancyGrid::kResolution * OccupancyGrid::kResolution;
-            if (static_cast<float>(revealed) * cell_area < kMinRevealedArea || nearest < 0)
-                continue;
-            if (nearest_travel < options_.goal_tolerance_m) continue;
+            // The centre of a group is usually NOT somewhere the robot can stand
+            // -- it is unknown space, and inflation has cleared a robot radius
+            // around every wall near it. So the goal is the nearest reachable
+            // cell beside it.
+            const int target = planner::nearestOpen(cost_, centre, kGoalSearchCells, &reachable);
+            if (target < 0 || !field_.reached(target)) continue;
 
-            // Cost-utility, in square metres of new map:
-            //
-            //   value = area revealed - (cost of getting there) - (cost of turning)
-            //
-            // Plain "nearest" ignores both terms and so treats a target behind
-            // the robot as being just as good as one straight ahead. It is not:
-            // reaching it costs a pivot, during which the robot maps nothing and
-            // the map shifts under it, which is how the spinning starts. Paying
-            // for rotation is what makes the robot pick a direction and keep it.
-            float wx = 0.0f;
-            float wy = 0.0f;
-            OccupancyGrid::toWorld(nearest % cells, nearest / cells, wx, wy);
+            const float travel = field_.travel(target);
+            // A goal under the robot would be counted as reached the instant it
+            // was chosen, and exploring would spin picking targets at its feet.
+            if (travel < kMinGoalTravelFactor * options_.goal_tolerance_m) continue;
+
+            const float area = revealedArea(snapshot.grid, group);
+            if (area < kMinRevealedArea) continue;
+
+            const WorldPoint at = planner::CostGrid::world(target);
             const float turn = std::fabs(wrapAngle(
-                std::atan2(wy - snapshot.pose.y, wx - snapshot.pose.x) - snapshot.pose.theta));
-            const float value = static_cast<float>(revealed) * cell_area -
-                                options_.distance_penalty * nearest_travel -
-                                options_.turn_penalty * turn;
-            if (best < 0 || value > best_value) {
-                best = nearest;
-                best_value = value;
-                best_travel = nearest_travel;
-            }
+                std::atan2(at.y - snapshot.pose.y, at.x - snapshot.pose.x) - snapshot.pose.theta));
+            // Two discounts on the area a target would reveal: one for how far
+            // it is, one for how far the robot has to turn to face it. See
+            // AutonomyOptions for why these multiply rather than subtract.
+            const float value = area *
+                                std::exp(-travel / options_.distance_decay_m) *
+                                std::exp(-options_.turn_penalty * turn);
+            candidates.push_back({value, target, centre, travel, area});
         }
-        goal = best;
-        if (goal >= 0) {
-            OccupancyGrid::toWorld(goal % cells, goal / cells, goal_.x, goal_.y);
+
+        std::sort(candidates.begin(), candidates.end(),
+                  [](const Candidate& a, const Candidate& b) { return a.value > b.value; });
+
+        std::vector<int> route;
+        for (const Candidate& candidate : candidates) {
+            if (!planner::tracePath(field_, candidate.goal, route)) {
+                rejected_.push_back(candidate.centre);
+                continue;
+            }
+            goal = candidate.goal;
+            goal_ = planner::CostGrid::world(goal);
             have_goal_ = true;
-            goal_distance_at_choice_ = best_travel;
+            goal_distance_at_choice_ = candidate.travel;
             goal_chosen_at_ = std::chrono::steady_clock::now();
-            std::printf("[explore] goal (%+.2f, %+.2f)  %.1f m  value %.2f\n",
+            std::printf("[explore] goal (%+.2f, %+.2f)  %.1f m  %.2f m2  value %.3f  of %d\n",
                         static_cast<double>(goal_.x), static_cast<double>(goal_.y),
-                        static_cast<double>(best_travel), static_cast<double>(best_value));
+                        static_cast<double>(candidate.travel),
+                        static_cast<double>(candidate.area),
+                        static_cast<double>(candidate.value),
+                        static_cast<int>(candidates.size()));
+            break;
         }
     }
 
-    path_.clear();
-    next_point_ = 0;
     if (goal < 0) {
         have_goal_ = false;
+        follower_.clear();
         return false;
     }
 
-    for (int node = goal; node != start; node = parent[static_cast<size_t>(node)]) {
-        float wx = 0.0f;
-        float wy = 0.0f;
-        OccupancyGrid::toWorld(node % cells, node / cells, wx, wy);
-        path_.push_back({wx, wy});
-    }
-    std::reverse(path_.begin(), path_.end());
-    return !path_.empty();
-}
-
-proto::DriveCommand Explorer::followPath(const Pose2D& pose) {
-    // Drop points already behind us, then aim at the first one far enough ahead.
-    while (next_point_ < path_.size()) {
-        const float dx = path_[next_point_].x - pose.x;
-        const float dy = path_[next_point_].y - pose.y;
-        if (std::sqrt(dx * dx + dy * dy) >= kLookaheadM) break;
-        ++next_point_;
-    }
-    if (next_point_ >= path_.size()) {
-        // Arrived. Drop the goal too, so the next cycle picks a fresh one rather
-        // than re-planning to a place already reached.
-        path_.clear();
-        next_point_ = 0;
+    std::vector<int> route;
+    if (!planner::tracePath(field_, goal, route)) {
         have_goal_ = false;
-        return stop();
+        follower_.clear();
+        return false;
     }
+    // The first cell of the route is the one the robot is standing in; steering
+    // at it would mean aiming at itself.
+    if (route.size() > 1) route.erase(route.begin());
 
-    const float dx = path_[next_point_].x - pose.x;
-    const float dy = path_[next_point_].y - pose.y;
-    const float bearing = wrapAngle(std::atan2(dy, dx) - pose.theta);
-    const float degrees = bearing * 180.0f / kPi;
-
-    // Turning in place first, then arcing, then straight. Pivoting costs a
-    // moment but keeps the robot off the wall it would otherwise clip while
-    // swinging round; arcs are for fine corrections only.
-    if (std::fabs(degrees) > options_.turn_in_place_deg)
-        return {degrees > 0.0f ? proto::Direction::LEFT : proto::Direction::RIGHT, options_.speed};
-    if (std::fabs(degrees) > 10.0f)
-        return {degrees > 0.0f ? proto::Direction::FORWARD_LEFT : proto::Direction::FORWARD_RIGHT,
-                options_.speed};
-    return {proto::Direction::FORWARD, options_.speed};
+    std::vector<WorldPoint> points;
+    planner::toWorld(route, points);
+    follower_.setPath(std::move(points), goal_);
+    return true;
 }
 
 proto::DriveCommand Explorer::step(const MapSnapshot& snapshot) {
     if (snapshot.match_score < min_match_score_) {
         // SLAM does not trust its own pose, so neither do we. Stop and let it
         // re-acquire rather than plan against a position that may be wrong.
-        path_.clear();
-        next_point_ = 0;
+        follower_.clear();
         return stop();
     }
 
+    // Rebuilt every cycle, not only on a re-plan: it is the cheap half of
+    // planning (one pass plus the inflation), and it is what makes the
+    // "has my route just become a wall" check below mean anything.
+    cost_.build(snapshot.grid, options_.robot_radius_m);
+
+    if (follower_.arrived()) {
+        // Arrived. Drop the goal AND the blacklist: the map has changed on the
+        // way here, so a group that could not be routed to before may be
+        // reachable now.
+        have_goal_ = false;
+        rejected_.clear();
+        follower_.clear();
+    }
+
     const auto now = std::chrono::steady_clock::now();
-    const bool due =
-        path_.empty() || now - planned_at_ >= std::chrono::milliseconds(options_.replan_period_ms);
+    const bool stale =
+        now - planned_at_ >= std::chrono::milliseconds(options_.replan_period_ms);
+    const bool may_replan =
+        now - planned_at_ >= std::chrono::milliseconds(options_.min_replan_period_ms);
+    // A route that now crosses a wall is worth re-planning immediately, but only
+    // down to min_replan_period_ms: the robot drives into unknown space by
+    // design, and every cell that turns out to be a wall would otherwise trigger
+    // a full sweep on the very next cycle.
+    const bool due = follower_.empty() || stale ||
+                     (may_replan && planner::pathBlocked(cost_, follower_.path()));
     if (due) {
         planned_at_ = now;
         if (!planPath(snapshot)) {
@@ -384,52 +330,5 @@ proto::DriveCommand Explorer::step(const MapSnapshot& snapshot) {
         }
         finished_ = false;
     }
-    return followPath(snapshot.pose);
-}
-
-void runExplorer(const RobotOptions& options, RobotState& state) {
-    Explorer explorer(options.explore, options.slam.min_score);
-    bool was_exploring = false;
-    bool announced_finish = false;
-
-    while (state.running.load()) {
-        if (state.mode.load() != ControlMode::Explore) {
-            if (was_exploring) {
-                // Leaving autonomy: drop the plan and the command, so a later
-                // run starts fresh instead of resuming a stale path.
-                explorer.reset();
-                state.autonomy.clear();
-                was_exploring = false;
-                announced_finish = false;
-            }
-            net::sleepUntil(net::Clock::now() + std::chrono::milliseconds(50), state.running);
-            continue;
-        }
-        if (!was_exploring) {
-            explorer.reset();
-            std::printf("[explore] started\n");
-            was_exploring = true;
-        }
-
-        const auto snapshot = state.map.snapshot();
-        if (!snapshot) {
-            // No map yet: SLAM has not seen its first scan.
-            state.autonomy.publish({proto::Direction::STOP, 0.0f});
-            net::sleepUntil(net::Clock::now() + std::chrono::milliseconds(50), state.running);
-            continue;
-        }
-
-        state.autonomy.publish(explorer.step(*snapshot));
-        if (explorer.finished() && !announced_finish) {
-            std::printf("[explore] no reachable frontier left; area mapped\n");
-            announced_finish = true;
-        } else if (!explorer.finished()) {
-            announced_finish = false;
-        }
-
-        // Faster than the command period so the control loop always has a fresh
-        // command, but slow enough that planning does not dominate the CPU.
-        net::sleepUntil(net::Clock::now() + std::chrono::milliseconds(50), state.running);
-    }
-    state.autonomy.clear();
+    return follower_.step(snapshot.pose, options_);
 }

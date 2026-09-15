@@ -1,10 +1,11 @@
 #pragma once
-// The autonomy channel to the operator: map and pose out, mode requests in.
+// The autonomy channel to the operator: map, pose and plan out, mode and goal
+// requests in.
 //
 // A system like any other -- it moves bytes and nothing else. It does not decide
-// whether the robot explores: an incoming byte only sets RobotState's
-// explore_requested, and the control loop is still the one place that turns a
-// request into a mode. Losing this connection therefore does not stop
+// whether the robot explores or where it drives: an incoming frame only sets
+// RobotState mode_requested and goal_request, and the control loop is still the
+// one place that turns a request into a mode. Losing this connection therefore does not stop
 // exploration, which is deliberate: the robot keeps mapping while the operator
 // walks out of Wi-Fi range.
 

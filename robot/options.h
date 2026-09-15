@@ -34,24 +34,53 @@ struct SlamOptions {
     float search_radius_deg = 30.0f;
 };
 
-// The exploration policy: drive to the nearest place the robot has not seen.
-struct ExploreOptions {
+// How the robot drives itself, in either autonomous mode. Exploring and going
+// to a point the operator tapped share every number here: they differ only in
+// where the goal comes from, and two copies of "how close is close enough"
+// would eventually disagree.
+struct AutonomyOptions {
     // Autonomy drives slowly. The safety gate reacts within one command period,
     // but stopping distance is still real, and SLAM matches better at low speed.
     float speed = 0.35f;
     // Half the widest part of the hull, plus margin. Cells this close to a wall
-    // are removed from the planner's map, so a path is never planned through a
+    // are removed from the planner map, so a path is never planned through a
     // gap the robot cannot fit through. MEASURE THIS on the real robot.
     float robot_radius_m = 0.20f;
-    // Close enough to the goal to call it reached and pick the next one.
+    // Close enough to the goal to call it reached and pick the next one. Around
+    // three grid cells, and loose on purpose: with no odometry the pose comes
+    // entirely from scan matching, so insisting the robot land on one 10 cm cell
+    // would demand an accuracy the sensors do not have, and it would circle a
+    // goal it believes it keeps missing.
     float goal_tolerance_m = 0.25f;
-    // How a candidate is scored: revealed area, in square metres, minus what it
-    // costs to get there. distance_penalty is square metres of map given up per
-    // metre driven; turn_penalty is the same per radian of pivot. Raising
-    // turn_penalty makes the robot stubborn about its current heading, which is
-    // the knob to reach for if it still dithers.
-    float distance_penalty = 0.15f;
-    float turn_penalty = 0.30f;
+    // Surcharge on a step into a cell nobody has looked at, as a multiple of the
+    // step length: 0 makes the unknown as cheap as open floor, 1 makes it twice
+    // the price. Unknown has to be drivable at all -- a point the operator taps
+    // is unexplored by definition, and a planner confined to known floor could
+    // never route there -- but a route over ground already seen is worth paying
+    // a detour for, because it is the one the map can vouch for.
+    float unknown_extra = 1.0f;
+    // Ceiling on how far the explorer looks for candidates. Beyond this the
+    // exponential below has already written the target off, and with unknown
+    // drivable the search front is otherwise the whole 40 m grid.
+    float max_travel_m = 20.0f;
+    // How a frontier is scored:
+    //
+    //   value = revealed area * exp(-travel / distance_decay_m)
+    //                         * exp(-turn_penalty * |angle to turn|)
+    //
+    // Exponentials rather than subtraction, because square metres of new map and
+    // metres of driving are quantities of different kinds; subtracting them
+    // means fitting a weight that has no meaning of its own. Multiplying by two
+    // discounts does not: each says how much of a target value survives a given
+    // amount of effort, and distance_decay_m is simply how far away a target has
+    // to be to be worth e times less.
+    //
+    // The turn term is not in the reference implementation and is kept because
+    // it is what stopped the robot spinning on the spot: a target behind the
+    // robot costs a pivot, during which it maps nothing and the map slides under
+    // it. Raise turn_penalty to make the robot more stubborn about its heading.
+    float distance_decay_m = 3.0f;
+    float turn_penalty = 0.6f;
     // Give up on a goal that has not been reached in this long and pick another.
     // Without it a goal the robot cannot quite get to would hold it forever.
     int goal_timeout_ms = 25000;
@@ -59,6 +88,12 @@ struct ExploreOptions {
     // only the path to it -- so a longer period here just means the route is a
     // little staler, not that the robot dithers.
     int replan_period_ms = 700;
+    // Floor on re-planning, for the case where the route has just been found to
+    // cross a wall. That is worth reacting to before the period is up, but the
+    // robot drives into unknown space by design, so without a floor every cell
+    // that turns out to be a wall would trigger a full search on the next cycle
+    // and planning would eat the processor.
+    int min_replan_period_ms = 200;
     // Steering: how far off the path heading before turning in place instead of
     // driving an arc.
     float turn_in_place_deg = 35.0f;
@@ -79,7 +114,7 @@ struct RobotOptions {
     ServoOptions servos;
     LidarOptions lidar;
     SlamOptions slam;
-    ExploreOptions explore;
+    AutonomyOptions autonomy;
     // Map + autonomy commands travel on their own TCP channel, so the existing
     // command and telemetry protocols stay byte-for-byte what they were.
     uint16_t map_port = 5004;

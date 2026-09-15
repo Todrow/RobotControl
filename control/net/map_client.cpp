@@ -27,28 +27,64 @@ void MapClient::stop() {
 void MapClient::requestExplore(bool enabled) {
     std::lock_guard<std::mutex> lock(mtx_);
     want_explore_ = enabled;
-    request_pending_ = true;
+    mode_pending_ = true;
+    // Asking for a mode cancels a tap that has not gone out yet: the two would
+    // otherwise arrive in whichever order the socket felt like.
+    goal_pending_ = false;
 }
 
-void MapClient::sendPendingRequest() {
+void MapClient::requestGoal(float x, float y) {
+    std::lock_guard<std::mutex> lock(mtx_);
+    goal_x_ = x;
+    goal_y_ = y;
+    goal_pending_ = true;
+    // Same reasoning the other way round. A tap is also how the operator leaves
+    // exploring, so a queued "start exploring" must not follow it out.
+    mode_pending_ = false;
+    want_explore_ = false;
+}
+
+bool MapClient::sendMode() {
     bool enabled = false;
     {
         std::lock_guard<std::mutex> lock(mtx_);
-        if (!request_pending_) return;
+        if (!mode_pending_) return true;
         enabled = want_explore_;
-        request_pending_ = false;
+        mode_pending_ = false;
     }
     mapproto::FrameHeader header{mapproto::MSG_MODE, 1};
-    uint8_t body = enabled ? 1 : 0;
+    uint8_t body = enabled ? mapproto::MODE_EXPLORE : mapproto::MODE_MANUAL;
     uint8_t bytes[sizeof(header) + 1];
     std::memcpy(bytes, &header, sizeof(header));
     bytes[sizeof(header)] = body;
-    if (conn_.sendAll(bytes, sizeof(bytes)) != TcpConnection::Result::Ok) {
-        // The socket closed itself; the reconnect below picks it up and the
-        // request is re-armed so the button press is not silently lost.
+    if (conn_.sendAll(bytes, sizeof(bytes)) == TcpConnection::Result::Ok) return true;
+    // The socket closed itself; the reconnect below picks it up and the request
+    // is re-armed so the button press is not silently lost.
+    std::lock_guard<std::mutex> lock(mtx_);
+    mode_pending_ = true;
+    return false;
+}
+
+bool MapClient::sendGoal() {
+    mapproto::GoalBody body{};
+    {
         std::lock_guard<std::mutex> lock(mtx_);
-        request_pending_ = true;
+        if (!goal_pending_) return true;
+        body.x = goal_x_;
+        body.y = goal_y_;
+        goal_pending_ = false;
     }
+    mapproto::FrameHeader header{mapproto::MSG_GOAL, sizeof(body)};
+    uint8_t bytes[sizeof(header) + sizeof(body)];
+    std::memcpy(bytes, &header, sizeof(header));
+    std::memcpy(bytes + sizeof(header), &body, sizeof(body));
+    // Dropped rather than re-armed: see requestGoal().
+    return conn_.sendAll(bytes, sizeof(bytes)) == TcpConnection::Result::Ok;
+}
+
+void MapClient::sendPendingRequests() {
+    if (!sendMode()) return;
+    sendGoal();
 }
 
 bool MapClient::readFrame() {
@@ -66,15 +102,26 @@ bool MapClient::readFrame() {
     // Sanity before allocating: a corrupt length must not turn into a huge
     // allocation, and a grid that is not the size we expect cannot be painted.
     const size_t expected_cells = static_cast<size_t>(map.cells) * map.cells;
-    const size_t declared = static_cast<size_t>(map.runs) * sizeof(mapproto::CellRun);
+    const size_t declared = static_cast<size_t>(map.runs) * sizeof(mapproto::CellRun) +
+                            static_cast<size_t>(map.path_points) * sizeof(mapproto::PathPoint);
     if (map.cells == 0 || map.cells > 2048 || map.runs == 0 || map.runs > expected_cells ||
-        declared != header.length - sizeof(map))
+        map.path_points > mapproto::MAX_PATH_POINTS || declared != header.length - sizeof(map))
         return false;
 
     std::vector<mapproto::CellRun> runs(map.runs);
-    if (conn_.recvAll(runs.data(), declared) != TcpConnection::Result::Ok) return false;
+    if (conn_.recvAll(runs.data(), map.runs * sizeof(mapproto::CellRun)) !=
+        TcpConnection::Result::Ok)
+        return false;
 
     MapFrame view;
+    if (map.path_points > 0) {
+        view.path.resize(map.path_points);
+        if (conn_.recvAll(view.path.data(),
+                          map.path_points * sizeof(mapproto::PathPoint)) !=
+            TcpConnection::Result::Ok)
+            return false;
+    }
+
     if (!mapproto::decodeRuns(runs, expected_cells, view.cells)) return false;
     view.size = map.cells;
     view.resolution = map.resolution;
@@ -82,7 +129,10 @@ bool MapClient::readFrame() {
     view.pose_y = map.pose_y;
     view.pose_theta = map.pose_theta;
     view.match_score = map.match_score;
-    view.exploring = map.exploring != 0;
+    view.mode = map.mode;
+    view.have_goal = map.have_goal != 0;
+    view.goal_x = map.goal_x;
+    view.goal_y = map.goal_y;
     emit mapReceived(view);  // connected as QueuedConnection
     return true;
 }
@@ -110,14 +160,16 @@ void MapClient::loop() {
                 connected_.store(true);
                 emit statusChanged(true);
                 // Re-assert whatever the operator last asked for: the robot may
-                // have restarted, and the button on screen has to stay true.
+                // have restarted, and the button on screen has to stay true. Only
+                // the mode -- a tap is tied to a moment, not to a wish.
                 std::lock_guard<std::mutex> lock(mtx_);
-                request_pending_ = true;
+                mode_pending_ = true;
+                goal_pending_ = false;
             }
             continue;
         }
 
-        sendPendingRequest();
+        sendPendingRequests();
         if (!readFrame()) conn_.close();
     }
 }
