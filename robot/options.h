@@ -15,8 +15,11 @@
 
 enum class VideoSource { Camera, Test, Disabled };
 
-// Scan matching has no odometry to fall back on, so every number here is about
-// how much movement it is allowed to believe in between two revolutions.
+// Scan matching has no encoders to fall back on -- an ESP32 gyro, when one
+// answers on the drive UART, only ever seeds the rotation search with a
+// better starting guess (see control/auto/slam.h), it never shrinks these
+// numbers -- so every one of them is still about how much movement the
+// matcher is allowed to believe in between two revolutions, gyro or not.
 struct SlamOptions {
     bool enabled = true;
     // A revolution with fewer usable points than this says nothing about where
@@ -37,6 +40,9 @@ struct SlamOptions {
     // collapses and never recovers, however long the robot then stands still.
     // Stop-and-scan is what keeps a burst near 20 degrees; this is the margin
     // for when a burst overruns. Costs twice the candidates on the coarse pass.
+    // A gyro, when it answers, already moves the seed to roughly where the
+    // burst ended -- this margin is what is left over for a gyro that is
+    // missing, stale, or simply wrong about how far the burst went.
     float search_radius_deg = 60.0f;
 };
 

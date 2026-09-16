@@ -7,6 +7,7 @@
 #if defined(__linux__)
 #include <cerrno>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 
 #include <fcntl.h>
@@ -17,6 +18,30 @@
 #endif
 
 namespace {
+
+#if defined(__linux__)
+// The MPU6050's mounting orientation on the hull decides whether its raw
+// Z-axis sign lines up with SLAM's counter-clockwise-positive theta (see
+// control/auto/map_types.h). Flip this the same way YAW_SIGN in
+// motor_driver.ino gets flipped -- on the bench, by driving a known turn and
+// checking the reported heading moves the right way.
+constexpr float kImuYawSign = 1.0f;
+
+// Pulls "G:<centidegrees>" out of a telemetry line shaped like
+// "S:<0|1>|N:<counter>|G:<centidegrees>" (systems/esp32/uart_protocol.h).
+// False if the field is missing or malformed; the rest of the line (sound
+// telemetry) is not this driver's concern yet.
+bool parseYawField(const char* line, float& yaw_heading_deg) noexcept {
+    const char* marker = std::strstr(line, "G:");
+    if (marker == nullptr) return false;
+    const char* cursor = marker + 2;
+    char* end = nullptr;
+    const long centideg = std::strtol(cursor, &end, 10);
+    if (end == cursor) return false;
+    yaw_heading_deg = static_cast<float>(centideg) / 100.0f;
+    return true;
+}
+#endif
 
 // Line length and percentage range come from the ESP32 contract, never from a
 // second copy of the numbers here: systems/esp32/uart_protocol.h is the one file
@@ -261,4 +286,63 @@ void DriveController::closeDevice() noexcept {
     fd_ = -1;
     initialized_ = false;
     incomplete_frame_ = false;
+}
+
+#if defined(__linux__)
+// Drains whatever bytes are sitting in the kernel's receive buffer, non-
+// blocking, and feeds them through the same line-reassembly the ESP32 itself
+// runs on the command direction. Bounded so a burst of telemetry can never
+// make this loop longer than the caller expects -- at 115200 baud one 100 ms
+// telemetry line is ~25 bytes, so a few kilobytes is generous slack for
+// however long it has been since the last poll.
+void DriveController::pollUart() noexcept {
+    char buffer[128];
+    size_t total = 0;
+    while (total < 4096) {
+        const ssize_t count = ::read(fd_, buffer, sizeof(buffer));
+        if (count < 0) {
+            if (errno == EINTR) continue;
+            break;  // EAGAIN/EWOULDBLOCK: nothing left to read right now.
+        }
+        if (count == 0) break;
+        total += static_cast<size_t>(count);
+        for (ssize_t i = 0; i < count; ++i) {
+            const char ch = buffer[i];
+            if (ch == '\n') {
+                if (!rx_discard_ && rx_length_ > 0) {
+                    rx_line_[rx_length_] = '\0';
+                    float yaw_deg = 0.0f;
+                    if (parseYawField(rx_line_, yaw_deg)) {
+                        yaw_heading_deg_ = yaw_deg * kImuYawSign;
+                        yaw_heading_fresh_ = true;
+                    }
+                }
+                rx_length_ = 0;
+                rx_discard_ = false;
+                continue;
+            }
+            if (rx_discard_) continue;
+            if (rx_length_ >= sizeof(rx_line_) - 1 || (ch != '\r' && (ch < ' ' || ch > '~'))) {
+                rx_length_ = 0;
+                rx_discard_ = true;
+                continue;
+            }
+            rx_line_[rx_length_++] = ch;
+        }
+    }
+}
+#endif
+
+bool DriveController::takeYawHeadingDeg(float& yaw_heading_deg) noexcept {
+#if defined(__linux__)
+    if (!options_.enabled || fd_ < 0) return false;
+    pollUart();
+    if (!yaw_heading_fresh_) return false;
+    yaw_heading_fresh_ = false;
+    yaw_heading_deg = yaw_heading_deg_;
+    return true;
+#else
+    (void)yaw_heading_deg;
+    return false;
+#endif
 }

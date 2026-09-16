@@ -291,7 +291,7 @@ void Slam::rebuildFields() {
     }
 }
 
-bool Slam::update(const LaserScan& scan) {
+bool Slam::update(const LaserScan& scan, std::optional<float> yaw_heading_deg) {
     if (static_cast<int>(scan.points.size()) < options_.min_points) return false;
 
     if (!started_) {
@@ -302,7 +302,21 @@ bool Slam::update(const LaserScan& scan) {
         rebuildFields();
         started_ = true;
         score_ = 1.0f;
+        have_heading_ = yaw_heading_deg.has_value();
+        if (have_heading_) last_heading_deg_ = *yaw_heading_deg;
         return true;
+    }
+
+    // Zero rotation is the old seed, and still the only option once no gyro
+    // baseline is available. With one, the search starts from where the gyro
+    // says the robot actually turned to since the last accepted scan -- a
+    // better guess, not a smaller window; searchAround below still covers the
+    // full options_.search_radius_deg around it, for whenever the gyro is
+    // wrong (or, mid-session, has just come back after being absent).
+    Pose2D seed = pose_;
+    if (have_heading_ && yaw_heading_deg.has_value()) {
+        const float delta_deg = *yaw_heading_deg - last_heading_deg_;
+        seed.theta = wrapAngle(pose_.theta + delta_deg * kPi / 180.0f);
     }
 
     // Three passes, wide and blurred first, then narrow and sharp. A single pass
@@ -316,7 +330,7 @@ bool Slam::update(const LaserScan& scan) {
         std::max(1, static_cast<int>(options_.search_radius_deg / 6.0f + 0.5f));
 
     float score = 0.0f;
-    Pose2D best = searchAround(scan, pose_, coarse_step, coarse_step_rad, coarse_radius,
+    Pose2D best = searchAround(scan, seed, coarse_step, coarse_step_rad, coarse_radius,
                                coarse_turns, true, score);
     best = searchAround(scan, best, OccupancyGrid::kResolution, 2.0f * kPi / 180.0f, 4, 3, false,
                         score);
@@ -325,13 +339,19 @@ bool Slam::update(const LaserScan& scan) {
 
     score_ = score;
     if (score < options_.min_score) {
-        // Lost. Keep the last good pose and leave the map untouched: a scan
-        // written at the wrong place is permanent damage, while a skipped scan
-        // costs one cycle and the next one may match fine.
+        // Lost. Keep the last good pose (and the last good heading baseline)
+        // and leave the map untouched: a scan written at the wrong place is
+        // permanent damage, while a skipped scan costs one cycle and the next
+        // one may match fine -- against the FULL rotation since the last
+        // accepted fix, which is exactly what holding the baseline here buys.
         return false;
     }
 
     pose_ = best;
+    if (yaw_heading_deg.has_value()) {
+        have_heading_ = true;
+        last_heading_deg_ = *yaw_heading_deg;
+    }
     integrate(scan, pose_);
     rebuildFields();
     return true;
@@ -346,6 +366,8 @@ void Slam::reset() {
     coarse_known_.clear();
     score_ = 0.0f;
     started_ = false;
+    have_heading_ = false;
+    last_heading_deg_ = 0.0f;
 }
 
 void runSlam(const RobotOptions& options, RobotState& state) {
@@ -357,9 +379,17 @@ void runSlam(const RobotOptions& options, RobotState& state) {
         std::printf("[slam] no lidar; nothing to map\n");
         return;
     }
-    std::printf("[slam] scan matching only (no odometry); %dx%d cells at %.0f cm\n",
-                OccupancyGrid::kCells, OccupancyGrid::kCells,
-                static_cast<double>(OccupancyGrid::kResolution * 100.0f));
+    std::printf(
+        "[slam] scan matching, gyro-seeded rotation when the ESP32 reports one; %dx%d cells at "
+        "%.0f cm\n",
+        OccupancyGrid::kCells, OccupancyGrid::kCells,
+        static_cast<double>(OccupancyGrid::kResolution * 100.0f));
+
+    // How stale a gyro reading may be before it is worth seeding a search with.
+    // Generous next to the 100 ms the ESP32 reports at: this only has to catch
+    // the drive UART going quiet (disabled, disconnected, ESP32 rebooting), not
+    // ordinary scheduling jitter between one control-loop poll and the next.
+    constexpr auto kImuMaxAge = std::chrono::milliseconds(500);
 
     Slam slam(options.slam);
     LaserScan scan;
@@ -387,7 +417,7 @@ void runSlam(const RobotOptions& options, RobotState& state) {
         }
         last_stamp = scan.stamp;
 
-        if (slam.update(scan)) {
+        if (slam.update(scan, state.imu.yawHeadingDeg(kImuMaxAge))) {
             rejected_in_a_row = 0;
         } else if (slam.started() && ++rejected_in_a_row % 20 == 1) {
             std::fprintf(stderr, "[slam] scan rejected, match %.2f; pose held\n",

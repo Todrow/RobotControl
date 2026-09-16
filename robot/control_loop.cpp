@@ -47,6 +47,14 @@ proto::DriveCommand gated(const proto::DriveCommand& command, const RobotOptions
     return gateDriveCommand(command, sectors);
 }
 
+// Picks up whatever gyro heading the ESP32 has reported since the last call
+// and hands it to the blackboard for SLAM. Best-effort and cheap either way:
+// no telemetry yet, or none since last time, just leaves state.imu as it was.
+void publishImu(DriveController& drive, RobotState& state) {
+    float yaw_heading_deg = 0.0f;
+    if (drive.takeYawHeadingDeg(yaw_heading_deg)) state.imu.publish(yaw_heading_deg);
+}
+
 // Record what the drive was actually allowed to run. The lidar thread reads this
 // to floor the braking zone, and it has to be the gated command: a floor fed
 // from what was merely requested keeps claiming closing motion that the gate is
@@ -66,6 +74,7 @@ bool serviceRecovery(DisconnectRecovery& recovery, DriveController& drive,
         case RecoveryAction::Stop: {
             recordAllowed(state, {proto::Direction::STOP, 0.0f});
             const bool okay = drive.stop();
+            publishImu(drive, state);
             recovery.finish();
             std::printf("[cmd] disconnect recovery: STOP; waiting for reconnect\n");
             return okay;
@@ -77,6 +86,7 @@ bool serviceRecovery(DisconnectRecovery& recovery, DriveController& drive,
             const proto::DriveCommand allowed = gated(reverse, options, state);
             recordAllowed(state, allowed);
             const bool okay = drive.apply(allowed);
+            publishImu(drive, state);
             recovery.reverseWritten(net::Clock::now());
             if (starting)
                 std::printf("[cmd] disconnect recovery: BACKWARD %.0f%% for %lld ms\n",
@@ -165,6 +175,7 @@ void runControlLoop(const RobotOptions& options, RobotState& state, VideoTarget&
                     state.abort();
                     break;
                 }
+                publishImu(drive, state);
             } else if (!serviceRecovery(recovery, drive, options, state)) {
                 state.abort();
                 break;
@@ -253,6 +264,7 @@ void runControlLoop(const RobotOptions& options, RobotState& state, VideoTarget&
                 state.abort();
                 break;
             }
+            publishImu(drive, state);
             if (teleop.accept(intent) && !driving_itself) {
                 const WheelPower wheels = driveWheelPower(requested);
                 std::printf("[cmd] %s speed=%.2f  R:%d%%|L:%d%%  pitch=%+.3f yaw=%+.3f\n",
