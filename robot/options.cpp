@@ -37,7 +37,7 @@ void printUsage(const char* executable) {
         "  --obstacle-no-enforce Report Red sectors only; do not block drive commands\n"
         "  --no-slam             Do not build a map; disables exploring\n"
         "  --slam-min-score PCT  Match below this percent is rejected, 5..90 (default 22)\n"
-        "  --explore-speed PCT   Autonomous drive speed, 5..100 (default 35)\n"
+        "  --explore-speed PCT   Autonomous drive speed, 5..100 (default 31)\n"
         "  --robot-radius CM     Hull half-width for planning, 5..100 (default 20)\n"
         "  --servos              Enable Linux hardware PWM camera servos\n"
         "  --servo-pwm-chip PATH  /sys/class/pwm/pwmchipN; default: auto-detect Pi 4 PWM0\n"

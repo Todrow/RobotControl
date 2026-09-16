@@ -21,7 +21,12 @@ namespace {
 constexpr auto kAcceptPoll = std::chrono::milliseconds(200);
 // Shorter while driving itself: with no operator connected this is also how
 // often the ESP32 gets fed, and it stops the motors after 500 ms of silence.
-constexpr auto kAutonomousPoll = std::chrono::milliseconds(50);
+// It is also the resolution at which a stop-and-scan burst can be delivered
+// with nobody connected -- a burst of motion is 50 ms, and sampling the
+// autonomy slot at the same period could miss one entirely or stretch it to
+// double. With a controller attached the inner loop already applies commands
+// every COMMAND_PERIOD_MS, so this only governs the unattended case.
+constexpr auto kAutonomousPoll = std::chrono::milliseconds(20);
 // A controller that goes quiet this long has lost the link. Far above
 // proto::COMMAND_PERIOD_MS, so ordinary scheduling jitter never trips it.
 constexpr auto kReceiveTimeout = std::chrono::milliseconds(500);

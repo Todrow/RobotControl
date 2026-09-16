@@ -31,7 +31,13 @@ struct SlamOptions {
     // pure guess, so it has to cover the fastest the robot can drive in one
     // lidar period, with margin.
     float search_radius_m = 0.60f;
-    float search_radius_deg = 30.0f;
+    // Widened from 30: with no odometry a burst of pivoting is the one motion
+    // that can put the true heading outside the window, and once it is outside,
+    // the search around the stale seed cannot contain the answer -- the score
+    // collapses and never recovers, however long the robot then stands still.
+    // Stop-and-scan is what keeps a burst near 20 degrees; this is the margin
+    // for when a burst overruns. Costs twice the candidates on the coarse pass.
+    float search_radius_deg = 60.0f;
 };
 
 // How the robot drives itself, in either autonomous mode. Exploring and going
@@ -41,7 +47,12 @@ struct SlamOptions {
 struct AutonomyOptions {
     // Autonomy drives slowly. The safety gate reacts within one command period,
     // but stopping distance is still real, and SLAM matches better at low speed.
-    float speed = 0.35f;
+    //
+    // 0.31 is a floor found on the robot, not a preference: below roughly 31%
+    // the wheels slip instead of turning and the robot cannot hold a heading.
+    // Lowering this further does not make the robot gentler on SLAM, it makes it
+    // unsteerable -- which is why the motion is paced by stop_and_scan.h instead.
+    float speed = 0.31f;
     // Half the widest part of the hull, plus margin. Cells this close to a wall
     // are removed from the planner map, so a path is never planned through a
     // gap the robot cannot fit through. MEASURE THIS on the real robot.

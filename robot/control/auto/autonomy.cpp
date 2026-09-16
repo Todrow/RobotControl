@@ -6,6 +6,7 @@
 
 #include "control/auto/explore.h"
 #include "control/auto/goto_point.h"
+#include "control/auto/stop_and_scan.h"
 #include "systems/rpi/link/socket_utils.h"
 
 namespace {
@@ -37,6 +38,12 @@ void publishPlan(RobotState& state, const Driver& driver) {
 void runAutonomy(const RobotOptions& options, RobotState& state) {
     Explorer explorer(options.autonomy, options.slam.min_score);
     GotoPoint driver(options.autonomy, options.slam.min_score);
+    // The no-odometry crutch: short bursts of motion with a pause between them,
+    // so the scans SLAM matches against were taken while the robot was still.
+    // Applied to both autonomous modes -- they steer through the same
+    // PathFollower and smear the map in exactly the same way. Delete this and
+    // its three uses below to get continuous driving back.
+    StopAndScan pacer;
 
     ControlMode previous = ControlMode::Manual;
     bool announced_finish = false;
@@ -51,6 +58,7 @@ void runAutonomy(const RobotOptions& options, RobotState& state) {
             // else.
             explorer.reset();
             driver.reset();
+            pacer.reset();
             state.autonomy.clear();
             state.plan.clear();
             announced_finish = false;
@@ -92,7 +100,8 @@ void runAutonomy(const RobotOptions& options, RobotState& state) {
                 continue;
             }
 
-            state.autonomy.publish(driver.step(*snapshot));
+            state.autonomy.publish(
+                pacer.gate(net::Clock::now(), driver.step(*snapshot), snapshot));
             publishPlan(state, driver);
             if (driver.arrived() || driver.unreachable()) {
                 // Nothing left to do with this target. Sitting in an autonomous
@@ -106,7 +115,11 @@ void runAutonomy(const RobotOptions& options, RobotState& state) {
             continue;
         }
 
-        state.autonomy.publish(explorer.step(*snapshot));
+        // The goal deadline is wall-clock, and most of that clock is now spent
+        // standing still; without this the explorer would abandon goals it was
+        // making perfectly good progress towards.
+        explorer.setPausedTotal(pacer.pausedTotal());
+        state.autonomy.publish(pacer.gate(net::Clock::now(), explorer.step(*snapshot), snapshot));
         publishPlan(state, explorer);
         if (explorer.finished() && !announced_finish) {
             std::printf("[explore] no reachable frontier left; area mapped\n");

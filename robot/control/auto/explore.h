@@ -93,6 +93,17 @@ public:
     bool haveGoal() const noexcept { return have_goal_; }
     WorldPoint goal() const noexcept { return goal_; }
 
+    // Total time the stop-and-scan crutch has spent holding the robot still.
+    // goal_timeout_ms is a wall-clock deadline, but with the crutch on, most of
+    // the wall clock is pauses: a goal the robot is making steady progress
+    // towards would time out purely because it spent the budget standing still
+    // collecting scans. Subtracting the pauses keeps the deadline measuring what
+    // it was written to measure -- time spent failing to get somewhere.
+    //
+    // Remove with the crutch: delete this, the member, and the subtraction in
+    // step(), and the deadline goes back to plain wall-clock time.
+    void setPausedTotal(std::chrono::milliseconds paused) noexcept { paused_total_ = paused; }
+
     void reset();
 
 private:
@@ -131,6 +142,11 @@ private:
     // explorer that swaps targets before it has made progress on either.
     float goal_distance_at_choice_ = 0.0f;
     std::chrono::steady_clock::time_point goal_chosen_at_{};
+    // Pauses already spent when the current goal was chosen, and the running
+    // total. Their difference is how much of this goal's wall clock went on
+    // standing still. See setPausedTotal.
+    std::chrono::milliseconds paused_total_{0};
+    std::chrono::milliseconds paused_at_choice_{0};
 
     // Group centres no route could be built to. Cleared on arrival, because by
     // then the map has changed and an old refusal says nothing about the new one.

@@ -31,6 +31,7 @@ add_executable(robot
     control/auto/path_follower.cpp
     control/auto/explore.cpp
     control/auto/goto_point.cpp
+    control/auto/stop_and_scan.cpp
     control/auto/autonomy.cpp
     supervisor/recovery.cpp
     systems/rpi/link/command_link.cpp

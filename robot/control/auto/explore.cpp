@@ -36,6 +36,7 @@ void Explorer::reset() {
     planned_at_ = {};
     goal_distance_at_choice_ = 0.0f;
     goal_chosen_at_ = {};
+    paused_at_choice_ = std::chrono::milliseconds(0);
     rejected_.clear();
 }
 
@@ -159,8 +160,14 @@ bool Explorer::planPath(const MapSnapshot& snapshot) {
     if (have_goal_) {
         int gx = 0;
         int gy = 0;
+        // Elapsed time minus the time stop-and-scan held the robot still, so
+        // the deadline measures driving that got nowhere rather than pauses
+        // that were doing their job. Without the crutch paused_total_ stays
+        // zero and this is plain wall-clock time.
+        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - goal_chosen_at_);
         const bool timed_out =
-            std::chrono::steady_clock::now() - goal_chosen_at_ >
+            elapsed - (paused_total_ - paused_at_choice_) >
             std::chrono::milliseconds(options_.goal_timeout_ms);
         if (!timed_out && OccupancyGrid::toCell(goal_.x, goal_.y, gx, gy)) {
             const int node = planner::CostGrid::node(gx, gy);
@@ -256,6 +263,7 @@ bool Explorer::planPath(const MapSnapshot& snapshot) {
             have_goal_ = true;
             goal_distance_at_choice_ = candidate.travel;
             goal_chosen_at_ = std::chrono::steady_clock::now();
+            paused_at_choice_ = paused_total_;
             std::printf("[explore] goal (%+.2f, %+.2f)  %.1f m  %.2f m2  value %.3f  of %d\n",
                         static_cast<double>(goal_.x), static_cast<double>(goal_.y),
                         static_cast<double>(candidate.travel),
