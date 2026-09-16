@@ -229,6 +229,63 @@ int main() {
               "ten cells of open floor must cost one metre");
     }
 
+    // --- a box shoved in front of a driving robot must not strand it ---------
+    //
+    // The failure this reproduces: inflation erases the robot's own cell AND
+    // every neighbour, because with 0.20 m of clearance a wall one cell away
+    // leaves the cell behind the robot only two cells out -- still inside the
+    // band. A search that refuses every blocked cell then expands nowhere, and
+    // the robot reports the whole map unreachable while standing on open floor.
+    {
+        OccupancyGrid grid;
+        paint(grid, -60, -60, 60, 60, Cell::Free);
+        paint(grid, 1, -6, 2, 6, Cell::Occupied);  // a box one cell ahead of the robot
+
+        planner::CostGrid cost;
+        cost.build(grid, 0.20f);
+
+        // The premise: the robot really is standing inside inflated ground, and
+        // so is the cell right behind it. Without both, this fixture would not be
+        // reproducing the bug it was written for.
+        check(cost.blocked(at(0, 0)), "the robot's own cell is erased by inflation");
+        check(cost.blocked(at(-1, 0)), "so is the cell immediately behind it");
+        check(!cost.blocked(at(-3, 0)), "three cells back is clear again");
+
+        planner::DistanceField field;
+        planner::sweep(cost, at(0, 0), 1.0f, 100.0f, field);
+        check(field.reached(at(-20, 0)), "the sweep must escape the band, not stall on one cell");
+
+        std::vector<int> escape;
+        check(planner::tracePath(field, at(-20, 0), escape), "and it must yield a route out");
+        check(escape.size() >= 2, "a route out is more than the cell it starts on");
+        // Away from the box is the only way out, and therefore the shortest one:
+        // the first step must put more distance between the two. Guarded, so a
+        // regression reports the failure above instead of reading past the end
+        // of a one-cell route and taking the whole suite down with it.
+        if (escape.size() >= 2) {
+            check(planner::CostGrid::cellX(escape[1]) < planner::CostGrid::cellX(escape[0]),
+                  "the first step of the escape backs away from the box");
+        }
+        // Having left the band, the route may never dip back into it.
+        bool left_band = false;
+        for (int node : escape) {
+            if (!cost.blocked(node)) left_band = true;
+            check(!(left_band && cost.blocked(node)),
+                  "the escape never re-enters inflated ground once it is out");
+        }
+
+        std::vector<int> route;
+        check(planner::findPath(cost, at(0, 0), at(-20, 0), 1.0f, route),
+              "A* must escape the band too -- a tap can arrive while the robot is pinned");
+
+        // The regression that matters: this must buy nothing for a robot that is
+        // NOT pinned. From open floor, inflated ground stays off limits.
+        std::vector<int> around;
+        check(planner::findPath(cost, at(-20, 0), at(20, 0), 1.0f, around),
+              "a robot on open floor still finds its way round the box");
+        check(!anyBlocked(cost, around), "and its route keeps out of the inflation entirely");
+    }
+
     if (failures != 0) {
         std::fprintf(stderr, "Planner test failed: %d check(s)\n", failures);
         return 1;

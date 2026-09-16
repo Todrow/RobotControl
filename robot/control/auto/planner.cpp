@@ -135,7 +135,28 @@ void sweep(const CostGrid& grid, int start, float unknown_extra, float max_trave
             const int ny = cy + step.dy;
             if (nx < 0 || nx >= cells || ny < 0 || ny >= cells) continue;
             const int next = CostGrid::node(nx, ny);
-            if (settled[static_cast<size_t>(next)] || grid.blocked(next)) continue;
+            // Leaving inflated ground is allowed; entering it is not.
+            //
+            // Seeding the start above is only half of what a robot standing
+            // inside the inflation needs, and that happens constantly: a wall
+            // comes within the clearance, or someone steps a box in front of the
+            // robot while it drives, and inflation erases its cell. It erases
+            // every neighbour too -- with 20 cm of clearance and a wall 8 cm
+            // away, the cell behind the robot is still only 18 cm out. A sweep
+            // that refuses all blocked cells then expands nowhere at all: the
+            // heap empties after one pop, the whole grid stays unreachable, and
+            // the robot reports that it cannot go anywhere while sitting in open
+            // floor with a route in every direction.
+            //
+            // Permitting a blocked cell only when the current one is blocked too
+            // lets the search walk out of the band and never back into it. The
+            // way out is simply the shortest path, which is straight away from
+            // the wall, so the route the follower drives begins by backing off
+            // and then goes around. On free ground the rule is exactly the old
+            // one, cell for cell.
+            if (settled[static_cast<size_t>(next)] ||
+                (grid.blocked(next) && !grid.blocked(current)))
+                continue;
             if (cornerCut(grid, cx, cy, step)) continue;
 
             const float candidate = entry.first + stepCost(grid, next, step, unknown_extra);
@@ -195,7 +216,12 @@ bool findPath(const CostGrid& grid, int start, int goal, float unknown_extra,
             const int ny = cy + step.dy;
             if (nx < 0 || nx >= cells || ny < 0 || ny >= cells) continue;
             const int next = CostGrid::node(nx, ny);
-            if (settled[static_cast<size_t>(next)] || grid.blocked(next)) continue;
+            // Same escape rule as sweep(); see the long note there. A tap on the
+            // map is no less likely to arrive while the robot is pinned against
+            // something than a frontier is.
+            if (settled[static_cast<size_t>(next)] ||
+                (grid.blocked(next) && !grid.blocked(current)))
+                continue;
             if (cornerCut(grid, cx, cy, step)) continue;
 
             const float candidate = here + stepCost(grid, next, step, unknown_extra);
