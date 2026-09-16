@@ -43,6 +43,13 @@ const uint32_t UART_BAUD = 115200;
 const int ESC_RIGHT_PIN = 3;
 const int ESC_LEFT_PIN = 4;
 
+// Право и лево у робота физически перепутаны (где-то скрещены провода к ESC),
+// перепаивать не стали — вместо этого разворачиваем R/L прямо на входе
+// команды, в receiveByte(). Калибровку ниже (TRIM/GAIN/DIRECTION) это не
+// трогает: она привязана к конкретному GPIO/ESC, а не к тому, какая команда
+// на него в итоге пришла. Если провода всё же перепаяют — верни false.
+const bool SWAP_RIGHT_LEFT = true;
+
 // Обе связки "ESC + мотор" оказались инвертированы относительно знака команды.
 const int RIGHT_DIRECTION = -1;
 const int LEFT_DIRECTION = -1;
@@ -311,8 +318,8 @@ void receiveByte(char ch) {
       int left = 0;
       // Оба двигателя меняются только после проверки всей строки.
       if (parseCommand(rxLine, right, left)) {
-        lastRightPercent = right;
-        lastLeftPercent = left;
+        lastRightPercent = SWAP_RIGHT_LEFT ? left : right;
+        lastLeftPercent = SWAP_RIGHT_LEFT ? right : left;
         lastCommandMs = millis();
         commandActive = true;
         applyPulses();
