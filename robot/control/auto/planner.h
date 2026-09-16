@@ -47,7 +47,16 @@ public:
     // `robot_radius_m` erases every cell that close to a wall. Doing it on the
     // map rather than inside the search means a path is safe by construction --
     // there is no "did we remember to check clearance" question at a later step.
-    void build(const OccupancyGrid& grid, float robot_radius_m);
+    void build(const OccupancyGrid& grid, float clearance_m);
+
+    // Inflation happens in whole cells, so the clearance actually enforced is the
+    // asked-for one rounded to the grid -- up to half a cell either way, which at
+    // 10 cm cells is 5 cm of silent difference. Anything that has to reason about
+    // how close to a wall the planner really lets the robot get must ask this
+    // rather than use the raw clearance, or it will be wrong by up to half a cell
+    // in the dangerous direction.
+    static int inflationCells(float clearance_m) noexcept;
+    static float inflationM(float clearance_m) noexcept;
 
     bool blocked(int node) const noexcept { return blocked_[static_cast<size_t>(node)] != 0; }
     bool unknown(int node) const noexcept { return unknown_[static_cast<size_t>(node)] != 0; }

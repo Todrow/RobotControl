@@ -307,7 +307,7 @@ proto::DriveCommand Explorer::step(const MapSnapshot& snapshot) {
     // Rebuilt every cycle, not only on a re-plan: it is the cheap half of
     // planning (one pass plus the inflation), and it is what makes the
     // "has my route just become a wall" check below mean anything.
-    cost_.build(snapshot.grid, options_.robot_radius_m);
+    cost_.build(snapshot.grid, options_.clearanceM());
 
     if (follower_.arrived()) {
         // Arrived. Drop the goal AND the blacklist: the map has changed on the

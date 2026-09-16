@@ -75,7 +75,7 @@ proto::DriveCommand GotoPoint::step(const MapSnapshot& snapshot) {
         return stop();
     }
 
-    cost_.build(snapshot.grid, options_.robot_radius_m);
+    cost_.build(snapshot.grid, options_.clearanceM());
 
     const auto now = std::chrono::steady_clock::now();
     const bool stale =

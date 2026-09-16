@@ -21,31 +21,51 @@ inline bool sectorForbidsMotion(proto::SectorStatus status) noexcept {
     return status == proto::SectorStatus::Red;
 }
 
-// True when `direction` drives the hull toward a Red sector. STOP and the two
-// in-place pivots translate the hull into no sector, so they are always allowed:
-// a robot boxed in on every side must still be able to turn away. A diagonal is
-// blocked when either the straight sector ahead of it or its corner is Red.
-inline bool motionForbidden(proto::Direction direction, const SectorStatuses& sectors) noexcept {
-    const auto red = [&sectors](int sector) {
-        return sectorForbidsMotion(sectors[static_cast<size_t>(sector)]);
-    };
+inline constexpr unsigned sectorBit(int sector) noexcept {
+    return 1u << static_cast<unsigned>(sector);
+}
+
+// The sectors a direction drives the hull INTO, as a bitmask. This is the one
+// table relating a heading to the six sectors, and everything that needs the
+// relation reads it from here: the gate below, to decide what to refuse, and the
+// braking zone's commanded-speed floor, to decide which sectors are actually
+// being approached. Two copies of this mapping would be two chances to disagree
+// about which way the robot is pointing.
+//
+// STOP and the two in-place pivots translate the hull into no sector at all --
+// they rotate it or leave it where it is -- so they drive into nothing. That is
+// what lets a robot boxed in on every side still turn away, and what keeps the
+// speed floor from widening the zone behind a robot that is only pivoting.
+inline unsigned sectorsDrivenInto(proto::Direction direction) noexcept {
     switch (direction) {
         case proto::Direction::FORWARD:
-            return red(proto::SECTOR_FORWARD);
+            return sectorBit(proto::SECTOR_FORWARD);
         case proto::Direction::BACKWARD:
-            return red(proto::SECTOR_BACK);
+            return sectorBit(proto::SECTOR_BACK);
         case proto::Direction::FORWARD_RIGHT:
-            return red(proto::SECTOR_FORWARD) || red(proto::SECTOR_FORWARD_RIGHT);
+            return sectorBit(proto::SECTOR_FORWARD) | sectorBit(proto::SECTOR_FORWARD_RIGHT);
         case proto::Direction::FORWARD_LEFT:
-            return red(proto::SECTOR_FORWARD) || red(proto::SECTOR_FORWARD_LEFT);
+            return sectorBit(proto::SECTOR_FORWARD) | sectorBit(proto::SECTOR_FORWARD_LEFT);
         case proto::Direction::BACKWARD_RIGHT:
-            return red(proto::SECTOR_BACK) || red(proto::SECTOR_BACK_RIGHT);
+            return sectorBit(proto::SECTOR_BACK) | sectorBit(proto::SECTOR_BACK_RIGHT);
         case proto::Direction::BACKWARD_LEFT:
-            return red(proto::SECTOR_BACK) || red(proto::SECTOR_BACK_LEFT);
+            return sectorBit(proto::SECTOR_BACK) | sectorBit(proto::SECTOR_BACK_LEFT);
         case proto::Direction::STOP:
         case proto::Direction::LEFT:
         case proto::Direction::RIGHT:
-            return false;
+            return 0;
+    }
+    return 0;
+}
+
+// True when `direction` drives the hull toward a Red sector. A diagonal is
+// blocked when either the straight sector ahead of it or its corner is Red,
+// which falls out of the mask above rather than being restated here.
+inline bool motionForbidden(proto::Direction direction, const SectorStatuses& sectors) noexcept {
+    const unsigned driven = sectorsDrivenInto(direction);
+    for (int sector = 0; sector < proto::SECTOR_COUNT; ++sector) {
+        if ((driven & sectorBit(sector)) == 0) continue;
+        if (sectorForbidsMotion(sectors[static_cast<size_t>(sector)])) return true;
     }
     return false;
 }

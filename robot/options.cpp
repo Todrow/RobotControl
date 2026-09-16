@@ -4,6 +4,8 @@
 
 #include "options.h"
 
+#include "control/auto/planner.h"
+
 #include <charconv>
 #include <cstdio>
 #include <string>
@@ -29,16 +31,17 @@ void printUsage(const char* executable) {
         "  --lidar-period MS     Sector publish period, 10..1000 (default 100)\n"
         "  --lidar-max-age MS    Samples older than this read as Unknown (default 500)\n"
         "  --lidar-sector-range MM  Far clamp on sector distance; must exceed the red zone, 200..12000 (default 1500)\n"
-        "  --obstacle-red MM     Red zone at rest; grows with closing speed, 10..10000 (default 250)\n"
+        "  --obstacle-red MM     Red zone at rest; grows with closing speed, 10..10000 (default 150)\n"
         "  --obstacle-red-max MM Ceiling the speed-scaled red zone never exceeds, 10..10000 (default 700)\n"
         "  --obstacle-yellow-margin MM  Yellow band width above the red zone, 10..10000 (default 80)\n"
-        "  --obstacle-lookahead MS  Seconds of closing motion kept as margin, in ms, 0..5000 (default 900)\n"
+        "  --obstacle-lookahead MS  Seconds of closing motion kept as margin, in ms, 0..5000 (default 200)\n"
         "  --obstacle-max-speed MMPS  Wheel speed at full throttle, for the commanded-speed floor, 50..5000 (default 500)\n"
         "  --obstacle-no-enforce Report Red sectors only; do not block drive commands\n"
         "  --no-slam             Do not build a map; disables exploring\n"
         "  --slam-min-score PCT  Match below this percent is rejected, 5..90 (default 22)\n"
         "  --explore-speed PCT   Autonomous drive speed, 5..100 (default 31)\n"
-        "  --robot-radius CM     Hull half-width for planning, 5..100 (default 20)\n"
+        "  --robot-radius CM     Hull half-width, the robot itself, 5..100 (default 10)\n"
+        "  --obstacle-margin CM  Clear air kept beyond the hull when routing, 5..100 (default 10)\n"
         "  --servos              Enable Linux hardware PWM camera servos\n"
         "  --servo-pwm-chip PATH  /sys/class/pwm/pwmchipN; default: auto-detect Pi 4 PWM0\n"
         "  --pitch-channel N     PWM channel 0 or 1 (default 0: BCM12, physical pin 32)\n"
@@ -163,7 +166,7 @@ bool parseOptions(int argc, char* argv[], RobotOptions& options) {
             if (!integerOption(name, value, 50, 5000, number)) return false;
             options.lidar.zone.max_speed_mm_s = static_cast<float>(number);
         } else if (name == "--slam-min-score" || name == "--explore-speed" ||
-                   name == "--robot-radius") {
+                   name == "--robot-radius" || name == "--obstacle-margin") {
             // Taken as whole percent / centimetres so the existing integer
             // parser does the range checking; adding a float parser for three
             // options would be a second way to get bounds wrong.
@@ -177,8 +180,10 @@ bool parseOptions(int argc, char* argv[], RobotOptions& options) {
                 options.slam.min_score = fraction;
             } else if (name == "--explore-speed") {
                 options.autonomy.speed = fraction;
-            } else {
+            } else if (name == "--robot-radius") {
                 options.autonomy.robot_radius_m = fraction;
+            } else {
+                options.autonomy.obstacle_margin_m = fraction;
             }
         } else if (name == "--camera") {
             if (!integerOption(name, value, 0, 255, options.camera_index)) return false;
@@ -247,6 +252,46 @@ bool parseOptions(int argc, char* argv[], RobotOptions& options) {
                      "--obstacle-yellow-margin, --lidar-max-age >= --lidar-period and "
                      "--lidar-sector-range >= --obstacle-red-max + --obstacle-yellow-margin\n");
         return false;
+    }
+    // The planner and the safety gate have to agree about how close to a wall
+    // the robot may be, or they deadlock: A* routes through cells the gate then
+    // refuses to drive into, and the robot stands still with a perfectly good
+    // path in front of it. Both numbers are distances from the same point -- the
+    // lidar at the centre of the hull -- so they compare directly.
+    {
+        const float commanded_mm_s = options.autonomy.speed * options.lidar.zone.max_speed_mm_s;
+        const float red_m = thresholdsFor(options.lidar.zone, commanded_mm_s).red_mm / 1000.0f;
+        // The ENFORCED clearance, rounded to whole cells -- comparing the
+        // asked-for one would pass a configuration half a cell short of safe and
+        // deadlock on the robot instead of here.
+        const float kept_m = planner::CostGrid::inflationM(options.autonomy.clearanceM());
+        // Say so when the asked-for clearance does not land on a cell boundary.
+        // It still works, but the configured number and the enforced one differ
+        // by up to half a cell, and silently disagreeing with your own config is
+        // how the deadlock this check exists for gets debugged twice.
+        if (kept_m < options.autonomy.clearanceM() - 0.001f ||
+            kept_m > options.autonomy.clearanceM() + 0.001f) {
+            std::fprintf(stderr,
+                         "note: --robot-radius + --obstacle-margin = %.0f cm is not a whole "
+                         "number of %.0f cm grid cells; the planner will keep %.0f cm.\n",
+                         static_cast<double>(options.autonomy.clearanceM() * 100.0f),
+                         static_cast<double>(OccupancyGrid::kResolution * 100.0f),
+                         static_cast<double>(kept_m * 100.0f));
+        }
+        if (kept_m <= red_m) {
+            std::fprintf(stderr,
+                         "Planner keeps %.0f cm from walls (--robot-radius + --obstacle-margin = "
+                         "%.0f cm, rounded to whole grid cells), which is not "
+                         "above the %.0f cm the obstacle gate stops at when driving at %.0f%%. "
+                         "The planner would route where the gate refuses to drive and the robot "
+                         "would sit still. Raise --obstacle-margin, or lower --obstacle-red / "
+                         "--obstacle-lookahead.\n",
+                         static_cast<double>(kept_m * 100.0f),
+                         static_cast<double>(options.autonomy.clearanceM() * 100.0f),
+                         static_cast<double>(red_m * 100.0f),
+                         static_cast<double>(options.autonomy.speed * 100.0f));
+            return false;
+        }
     }
     if (options.servos.pitch.channel == options.servos.yaw.channel) {
         std::fprintf(stderr, "Pitch and yaw must use different PWM channels\n");

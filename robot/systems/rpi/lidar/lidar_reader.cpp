@@ -302,7 +302,8 @@ void runSimulated(const RobotOptions& options, RobotState& state) {
     auto next = net::Clock::now();
     while (state.running.load()) {
         const float commanded_mm_s = state.drive_speed.load() * options.lidar.zone.max_speed_mm_s;
-        state.obstacles.update(simulatedDistances(phase), options.lidar.zone, commanded_mm_s);
+        state.obstacles.update(simulatedDistances(phase), options.lidar.zone, commanded_mm_s,
+                               state.drive_direction.load());
         // The scan comes from the virtual room, not from the sector sweep above:
         // those placeholder distances are a display test and would make no sense
         // as a map.
@@ -375,7 +376,7 @@ void runLidarReader(const RobotOptions& options, RobotState& state) {
                 state.drive_speed.load() * options.lidar.zone.max_speed_mm_s;
             state.obstacles.update(
                 readDistances(scan, static_cast<float>(options.lidar.sector_range_mm)),
-                options.lidar.zone, commanded_mm_s);
+                options.lidar.zone, commanded_mm_s, state.drive_direction.load());
             // Second, independent product: the full revolution for SLAM. The
             // verdicts above are unaffected by anything that happens to it.
             state.scans.publish(buildScan(scan));

@@ -46,14 +46,19 @@ public:
     // How long one burst of motion may last, per kind of motion.
     //
     // Measured on the robot: at the autonomy speed it pivots a full turn in
-    // 0.8-1.0 s, so 360-450 deg/s, so a 50 ms burst is around 20 degrees. Held
-    // against a +-60 degree search window that leaves a factor of three, which
-    // is the margin the crutch is built on. Raising this is the first thing that
-    // will break it.
+    // 0.8-1.0 s, so 360-450 deg/s. Held against the +-60 degree search window,
+    // the margin this leaves is what the whole crutch rests on, and raising it
+    // is the first thing that will break it.
     //
-    // Note that 50 ms is also one cycle of the autonomy thread, so a turn burst
-    // is a single published command. It cannot usefully go lower without
-    // shortening that cycle, and the cycle pays for a full planner pass.
+    // READ THIS BEFORE CHANGING IT. The budget is enforced at the resolution the
+    // autonomy thread publishes at, which is kCycle = 50 ms, so what reaches the
+    // wheels is the budget rounded UP to the next multiple of 50 ms. At 65 ms a
+    // burst is published at 0 ms and again at 50 ms and only stops at 100 ms, so
+    // the motors run for 100 ms -- about 40 degrees, and only 1.5 times inside
+    // the window rather than the 3 times a single-tick burst gives. Anything in
+    // (50, 100] costs the same 100 ms; the budget only buys what the publish
+    // rate can deliver. To make the number mean what it says, autonomy would
+    // have to wake on the burst deadline instead of on its own period.
     //
     // Driving straight is far cheaper, and not for the reason it first looks.
     // How badly one revolution smears depends on SPEED, not on how long the
@@ -64,7 +69,7 @@ public:
     // times the margin, where the pivot has three. So the straight burst is
     // where the robot is allowed to actually make progress, and shortening it
     // buys map quality that is not for sale.
-    static constexpr auto kTurnPulse = std::chrono::milliseconds(50);
+    static constexpr auto kTurnPulse = std::chrono::milliseconds(65);
     static constexpr auto kDrivePulse = std::chrono::milliseconds(400);
 
     // How many revolutions to collect before moving again. Counted as scans SLAM

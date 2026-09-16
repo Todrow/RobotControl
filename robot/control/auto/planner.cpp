@@ -57,7 +57,15 @@ inline float octile(int ax, int ay, int bx, int by) {
 
 }  // namespace
 
-void CostGrid::build(const OccupancyGrid& grid, float robot_radius_m) {
+int CostGrid::inflationCells(float clearance_m) noexcept {
+    return static_cast<int>(clearance_m / OccupancyGrid::kResolution + 0.5f);
+}
+
+float CostGrid::inflationM(float clearance_m) noexcept {
+    return static_cast<float>(inflationCells(clearance_m)) * OccupancyGrid::kResolution;
+}
+
+void CostGrid::build(const OccupancyGrid& grid, float clearance_m) {
     const int cells = side();
     blocked_.assign(static_cast<size_t>(count()), 0);
     unknown_.assign(static_cast<size_t>(count()), 0);
@@ -73,7 +81,7 @@ void CostGrid::build(const OccupancyGrid& grid, float robot_radius_m) {
         }
     }
 
-    const int margin = static_cast<int>(robot_radius_m / OccupancyGrid::kResolution + 0.5f);
+    const int margin = inflationCells(clearance_m);
     if (margin <= 0) return;
 
     // Grow from the occupied cells recorded above, not from `blocked_` as it is

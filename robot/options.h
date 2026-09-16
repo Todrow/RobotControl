@@ -53,10 +53,29 @@ struct AutonomyOptions {
     // Lowering this further does not make the robot gentler on SLAM, it makes it
     // unsteerable -- which is why the motion is paced by stop_and_scan.h instead.
     float speed = 0.31f;
-    // Half the widest part of the hull, plus margin. Cells this close to a wall
-    // are removed from the planner map, so a path is never planned through a
-    // gap the robot cannot fit through. MEASURE THIS on the real robot.
-    float robot_radius_m = 0.20f;
+    // Half the widest part of the hull -- the robot itself, nothing else.
+    // Measured: the lidar sits at the centre and the body reaches 10 cm in every
+    // direction. Keeping this to the bare hull matters because the map is built
+    // from the lidar at that same centre, so a range reading and a distance on
+    // the planner grid are the same quantity and can be compared directly.
+    float robot_radius_m = 0.10f;
+    // How much clear air to leave beyond the hull when routing past a wall.
+    // Separate from the hull on purpose: one is a fact about the robot and the
+    // other is a driving preference, and when they were a single number nobody
+    // could change how cautiously the robot drives without also lying about how
+    // big it is.
+    //
+    // The cost: inflation eats this much from BOTH jambs of a doorway, so a gap
+    // narrower than twice the inflation cannot be routed through at all. At the
+    // default the robot needs better than a 0.40 m opening.
+    //
+    // Chosen so that hull + margin lands on a whole number of grid cells -- 0.10
+    // + 0.10 is exactly two 10 cm cells. Inflation can only work in whole cells,
+    // so a clearance that does not divide evenly is silently rounded and the
+    // number here stops describing what the robot actually does: 0.12 asked for
+    // 0.22 m and got 0.20 m. Keep this a multiple of OccupancyGrid::kResolution,
+    // and ask CostGrid::inflationM if you need the enforced figure anyway.
+    float obstacle_margin_m = 0.10f;
     // Close enough to the goal to call it reached and pick the next one. Around
     // three grid cells, and loose on purpose: with no odometry the pose comes
     // entirely from scan matching, so insisting the robot land on one 10 cm cell
@@ -108,6 +127,14 @@ struct AutonomyOptions {
     // Steering: how far off the path heading before turning in place instead of
     // driving an arc.
     float turn_in_place_deg = 35.0f;
+
+    // How far the planner keeps the robot's centre from any wall. Since the map
+    // is built from a lidar at that centre, this is directly comparable with the
+    // braking zone's red threshold -- and it has to stay above it, or the
+    // planner routes the robot through places the safety gate then refuses to
+    // drive, and the robot stands still looking broken. parseOptions checks
+    // exactly that and says so when it fails.
+    float clearanceM() const noexcept { return robot_radius_m + obstacle_margin_m; }
 };
 
 struct RobotOptions {

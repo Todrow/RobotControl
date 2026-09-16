@@ -37,11 +37,29 @@ inline bool validThresholds(const ObstacleThresholds& thresholds) noexcept {
 //
 // lookahead_s is "how many seconds of the current closing motion to keep as
 // margin": at 0.9 s and a 400 mm/s approach the zone grows by 360 mm.
+// All distances are ranges from the LIDAR, which sits at the centre of the
+// hull. The hull is 10 cm in every direction, so a 200 mm reading is 100 mm of
+// clear air in front of the bumper -- subtract the hull radius before reasoning
+// about how much room the robot really has.
 struct BrakingZone {
-    float red_base_mm = 250.0f;      // the zone at rest / when the gap is not closing
+    // 150 mm from the centre is 50 mm of clearance from the 10 cm hull. At the
+    // autonomy speed of roughly 155 mm/s the robot covers about 8 mm before the
+    // wheels come to rest, so that is still a margin of six to one -- but it is
+    // close enough to lidar noise that this is the floor, not a number to keep
+    // lowering. It is set by what has to fit through a doorway: the planner
+    // keeps 200 mm, and the gate must stop nearer than the planner routes or the
+    // two deadlock.
+    float red_base_mm = 150.0f;      // the zone at rest / when the gap is not closing
     float red_max_mm = 700.0f;       // clamp: the zone never grows past this
     float yellow_margin_mm = 80.0f;  // yellow threshold = effective red + this
-    float lookahead_s = 0.9f;        // seconds of closing motion kept as margin
+    // Was 0.9 s, which reserved nearly a second of travel as margin for a robot
+    // that stops in about a tenth of one. At the autonomy speed that pushed the
+    // effective zone out to 390 mm -- 290 mm of clear air in front of a 10 cm
+    // hull -- while the planner routed to within 200 mm, so the planner kept
+    // proposing paths the gate then refused and the robot stood still. At 0.2 s
+    // the zone reaches 181 mm when exploring, just inside what the planner
+    // keeps, and still twice the stopping time.
+    float lookahead_s = 0.2f;        // seconds of closing motion kept as margin
     float max_speed_mm_s = 500.0f;   // wheel speed at full throttle; converts the
                                      // 0..1 commanded speed into mm/s for the floor
 };

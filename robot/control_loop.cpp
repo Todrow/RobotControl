@@ -47,6 +47,15 @@ proto::DriveCommand gated(const proto::DriveCommand& command, const RobotOptions
     return gateDriveCommand(command, sectors);
 }
 
+// Record what the drive was actually allowed to run. The lidar thread reads this
+// to floor the braking zone, and it has to be the gated command: a floor fed
+// from what was merely requested keeps claiming closing motion that the gate is
+// preventing, which is how a robot ends up permanently forbidden to move.
+void recordAllowed(RobotState& state, const proto::DriveCommand& allowed) {
+    state.drive_speed.store(allowed.direction == proto::Direction::STOP ? 0.0f : allowed.speed);
+    state.drive_direction.store(allowed.direction);
+}
+
 // Carry out whatever the link-loss manoeuvre is due for. False means the drive
 // failed and the robot has to come down.
 bool serviceRecovery(DisconnectRecovery& recovery, DriveController& drive,
@@ -55,7 +64,7 @@ bool serviceRecovery(DisconnectRecovery& recovery, DriveController& drive,
         case RecoveryAction::Wait:
             return true;
         case RecoveryAction::Stop: {
-            state.drive_speed.store(0.0f);
+            recordAllowed(state, {proto::Direction::STOP, 0.0f});
             const bool okay = drive.stop();
             recovery.finish();
             std::printf("[cmd] disconnect recovery: STOP; waiting for reconnect\n");
@@ -64,9 +73,10 @@ bool serviceRecovery(DisconnectRecovery& recovery, DriveController& drive,
         case RecoveryAction::Reverse: {
             const bool starting = !recovery.reversing();
             const proto::DriveCommand reverse = recovery.reverseCommand();
-            state.drive_speed.store(reverse.speed);
             // Still gated: never back the robot into a Red sector behind it.
-            const bool okay = drive.apply(gated(reverse, options, state));
+            const proto::DriveCommand allowed = gated(reverse, options, state);
+            recordAllowed(state, allowed);
+            const bool okay = drive.apply(allowed);
             recovery.reverseWritten(net::Clock::now());
             if (starting)
                 std::printf("[cmd] disconnect recovery: BACKWARD %.0f%% for %lld ms\n",
@@ -149,9 +159,9 @@ void runControlLoop(const RobotOptions& options, RobotState& state, VideoTarget&
                 // same everything -- the only difference is where the command
                 // came from.
                 const proto::DriveCommand self = state.autonomy.command(kAutonomyMaxAge);
-                state.drive_speed.store(
-                    self.direction == proto::Direction::STOP ? 0.0f : self.speed);
-                if (!drive.apply(gated(self, options, state))) {
+                const proto::DriveCommand allowed = gated(self, options, state);
+                recordAllowed(state, allowed);
+                if (!drive.apply(allowed)) {
                     state.abort();
                     break;
                 }
@@ -218,12 +228,16 @@ void runControlLoop(const RobotOptions& options, RobotState& state, VideoTarget&
 
             const proto::DriveCommand requested =
                 driving_itself ? state.autonomy.command(kAutonomyMaxAge) : teleop.drive(intent);
-            // The braking-zone floor tracks what was asked for, not what the gate
-            // allowed: holding the stick into an obstacle keeps the zone wide so
-            // it cannot flicker Red/clear at the boundary.
-            state.drive_speed.store(
-                requested.direction == proto::Direction::STOP ? 0.0f : requested.speed);
             const proto::DriveCommand allowed = gated(requested, options, state);
+            // The floor tracks what the gate ALLOWED, not what was asked for.
+            // Tracking the request was meant to stop the verdict flickering at
+            // the boundary, but it also meant a refused command kept the zone
+            // wide on the strength of motion that was never happening -- so
+            // holding the stick into an obstacle, or an explorer that keeps
+            // asking, could never be released. Approaching a wall now judders
+            // instead, which is honest and which the stop-and-scan pacing
+            // already makes invisible.
+            recordAllowed(state, allowed);
             const bool blocked_now = allowed.direction != requested.direction;
             if (blocked_now != gate_blocking) {
                 gate_blocking = blocked_now;
@@ -256,7 +270,7 @@ void runControlLoop(const RobotOptions& options, RobotState& state, VideoTarget&
         // Driving to a point counts as driving itself, exactly like exploring:
         // the robot keeps going without a controller, so the zone floor has to
         // keep tracking the command it is actually running.
-        if (!still_autonomous) state.drive_speed.store(0.0f);
+        if (!still_autonomous) recordAllowed(state, {proto::Direction::STOP, 0.0f});
         const bool drive_stopped = still_autonomous || drive.stop();
         const auto stopped_at = net::Clock::now();
         video_target.clearPeer();
@@ -281,7 +295,7 @@ void runControlLoop(const RobotOptions& options, RobotState& state, VideoTarget&
     // Also release outputs if shutdown or an accept/UART error interrupts the
     // reverse pulse. This one is unconditional: the robot is coming down.
     state.clearAppliedCamera();
-    state.drive_speed.store(0.0f);
+    recordAllowed(state, {proto::Direction::STOP, 0.0f});
     const bool drive_stopped = drive.stop();
     const bool servos_released = servos.release();
     if (!drive_stopped || !servos_released) state.abort();

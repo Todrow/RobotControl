@@ -22,6 +22,7 @@
 
 #include "protocol.h"
 #include "control/auto/map_types.h"
+#include "control/safety/drive_gate.h"
 #include "control/safety/obstacle_check.h"
 #include "systems/rpi/lidar/lidar_distances.h"
 #include "systems/rpi/lidar/scan.h"
@@ -40,12 +41,31 @@ enum class ControlMode : uint8_t {
 class ObstacleState {
 public:
     // Called only by the lidar module, once per scan. `commanded_mm_s` is the
-    // operator's (or explorer's) currently commanded wheel speed, already in
-    // mm/s -- it acts as a floor under the measured closing speed so the zone
-    // widens the instant speed is asked for, before two scans exist to measure
-    // it. The braking-zone policy lives in obstacle_check.h; this method owns the
-    // one piece of state that policy needs: the previous scan, to difference.
-    void update(const LidarDistances& distances, const BrakingZone& zone, float commanded_mm_s) {
+    // wheel speed the drive was actually ALLOWED to run, already in mm/s, and
+    // `commanded_direction` is the heading that went with it -- both taken after
+    // the safety gate, never before. Together they act as a floor under the
+    // measured closing speed, so the zone widens the instant speed is asked for,
+    // before two scans exist to measure it.
+    //
+    // Taking them after the gate is what stops the floor from sustaining its own
+    // veto. Fed from the REQUESTED command instead, a robot standing in front of
+    // a wall claimed a closing speed it could not possibly have: autonomy asked
+    // to go forward, the floor widened the zone, the wider zone refused the
+    // command, and because the request never changed the floor stayed up. Any
+    // obstacle between red_base_mm and the widened zone locked the robot in
+    // place permanently, at any speed. After the gate, a refused command reads as
+    // the zero movement it actually produced, the zone falls back to what the
+    // scans measure, and the robot can try again.
+    //
+    // The floor also applies only to the sectors the command drives INTO, from
+    // the one mapping in drive_gate.h. A robot asking to go forward is not
+    // approaching anything behind it, and widening the rear zone on the strength
+    // of a forward command is what would take away its way out.
+    //
+    // The braking-zone policy lives in obstacle_check.h; this method owns the one
+    // piece of state that policy needs: the previous scan, to difference.
+    void update(const LidarDistances& distances, const BrakingZone& zone, float commanded_mm_s,
+                proto::Direction commanded_direction) {
         const auto now = std::chrono::steady_clock::now();
 
         SectorSpeeds closing{};  // zero-initialised: "gap steady" until proven otherwise
@@ -71,7 +91,12 @@ public:
             closing_ema_.fill(0.0f);
         }
         const float floor = commanded_mm_s > 0.0f ? commanded_mm_s : 0.0f;
-        for (float& c : closing) c = std::max(c, floor);
+        const unsigned driven = sectorsDrivenInto(commanded_direction);
+        for (int sector = 0; sector < proto::SECTOR_COUNT; ++sector) {
+            if ((driven & sectorBit(sector)) == 0) continue;
+            float& c = closing[static_cast<size_t>(sector)];
+            c = std::max(c, floor);
+        }
 
         const SectorStatuses next = evaluate(distances, zone, closing);
         prev_distances_ = distances;
@@ -304,11 +329,15 @@ struct RobotState {
     std::atomic<ControlMode> mode_requested{ControlMode::Manual};
     std::atomic<ControlMode> mode{ControlMode::Manual};
 
-    // Magnitude of the wheel speed the control loop last commanded, 0..1, 0 for
-    // STOP. Written by the control loop, read by the lidar thread: it feeds the
-    // speed-scaled braking zone as a floor, so the red zone widens the moment
-    // the operator asks for speed rather than a scan later.
+    // The command the control loop last ALLOWED through to the drive: magnitude
+    // 0..1 (0 for STOP) and the heading that went with it. Written by the control
+    // loop, read by the lidar thread, where they feed the speed-scaled braking
+    // zone as a floor -- so the red zone widens the moment speed is asked for
+    // rather than a scan later, but only in the sectors being driven into, and
+    // only while the drive is really running. See ObstacleState::update for why
+    // these have to be the allowed command rather than the requested one.
     std::atomic<float> drive_speed{0.0f};
+    std::atomic<proto::Direction> drive_direction{proto::Direction::STOP};
 
     // Written by the control loop after a successful servo write, read by
     // telemetry: what the camera was actually commanded to, not what was asked.
