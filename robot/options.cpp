@@ -54,6 +54,9 @@ void printUsage(const char* executable) {
         "  --yaw-max-us US        Yaw positive endpoint (default 2500)\n"
         "  --pitch-invert         Reverse pitch movement\n"
         "  --yaw-invert           Reverse yaw movement\n"
+        "  --log-dir PATH        Black-box log directory; default /mnt/blackbox when it is\n"
+        "                        mounted, otherwise ~/Documents/RobotControl\n"
+        "  --log-max-mb MB       Delete the oldest log segments beyond this, 0 = never (default 1024)\n"
         "  --help                 Show this help\n"
         "Wheel UART requires --drive-uart: R:<percent>%%|L:<percent>%% followed by LF.\n"
         "Signed power: -100..100; LEFT/RIGHT pivot in place. UART: 8N1, no flow control.\n"
@@ -185,6 +188,14 @@ bool parseOptions(int argc, char* argv[], RobotOptions& options) {
             } else {
                 options.autonomy.obstacle_margin_m = fraction;
             }
+        } else if (name == "--log-dir") {
+            if (value.empty()) {
+                std::fprintf(stderr, "--log-dir must not be empty\n");
+                return false;
+            }
+            options.log_dir = value;
+        } else if (name == "--log-max-mb") {
+            if (!integerOption(name, value, 0, 1000000, options.log_max_mb)) return false;
         } else if (name == "--camera") {
             if (!integerOption(name, value, 0, 255, options.camera_index)) return false;
         } else if (name == "--width") {

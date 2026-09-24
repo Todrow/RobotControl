@@ -40,6 +40,7 @@ if(BUILD_CONTROL)
         control/ui/hud_overlay.cpp
         control/ui/yaw_indicator.cpp
         control/ui/map_view.cpp
+        control/ui/log_dialog.cpp
     )
     set_target_properties(control PROPERTIES AUTOMOC ON WIN32_EXECUTABLE TRUE)
     target_compile_definitions(control PRIVATE NOMINMAX)

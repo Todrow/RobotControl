@@ -15,6 +15,7 @@
 #include <algorithm>
 
 #include "hud_overlay.h"
+#include "log_dialog.h"
 #include "map_view.h"
 #include "yaw_indicator.h"
 
@@ -141,6 +142,13 @@ void MainWindow::buildConnectBar() {
     reset_button_ = new QPushButton(QStringLiteral("Reset SLAM"), bar_);
     reset_button_->setEnabled(false);
     connect(reset_button_, &QPushButton::clicked, this, &MainWindow::onResetSlamClicked);
+    // Robot log viewer: its own window and its own short connection per refresh.
+    auto* logs_button = new QPushButton(QStringLiteral("Logs"), bar_);
+    connect(logs_button, &QPushButton::clicked, this, [this] {
+        auto* dialog = new LogDialog(host_edit_->text().trimmed(), this);
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        dialog->show();
+    });
 
     auto* layout = new QHBoxLayout(bar_);
     layout->setContentsMargins(10, 6, 10, 6);
@@ -159,6 +167,7 @@ void MainWindow::buildConnectBar() {
     layout->addWidget(explore_button_);
     layout->addWidget(map_button_);
     layout->addWidget(reset_button_);
+    layout->addWidget(logs_button);
     bar_->adjustSize();
     bar_->show();
 }

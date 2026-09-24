@@ -162,6 +162,10 @@ struct RobotOptions {
     // Map + autonomy commands travel on their own TCP channel, so the existing
     // command and telemetry protocols stay byte-for-byte what they were.
     uint16_t map_port = 5004;
+    // Black-box log. Empty means: /mnt/blackbox if a filesystem is mounted
+    // there, else ~/Documents/RobotControl (see main.cpp).
+    std::string log_dir;
+    int log_max_mb = 1024;
 };
 
 void printUsage(const char* executable);

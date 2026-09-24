@@ -3,6 +3,7 @@
 #include "systems/rpi/link/socket_utils.h"
 
 #include <csignal>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
@@ -13,6 +14,10 @@
 
 #include <gst/gst.h>
 
+#ifndef _WIN32
+#include <sys/stat.h>
+#endif
+
 #include "control/auto/autonomy.h"
 #include "control/auto/slam.h"
 #include "control_loop.h"
@@ -20,6 +25,7 @@
 #include "state.h"
 #include "systems/rpi/camera/camera_stream.h"
 #include "systems/rpi/lidar/lidar_reader.h"
+#include "systems/rpi/link/log_link.h"
 #include "systems/rpi/link/map_link.h"
 #include "systems/rpi/link/telemetry_link.h"
 #include "systems/rpi/logging/logger.h"
@@ -36,10 +42,29 @@ void requestStop(int) {
     stop_requested = 1;
 }
 
-std::filesystem::path logDirectory() {
+// The USB black box when it is actually mounted. An empty /mnt/blackbox is
+// just a directory on the SD card, and logging into it would fill the root
+// filesystem while looking like the stick was working.
+bool isMountPoint(const std::filesystem::path& path) {
+#ifdef _WIN32
+    (void)path;
+    return false;
+#else
+    struct stat self{}, parent{};
+    if (::stat(path.c_str(), &self) != 0 || !S_ISDIR(self.st_mode)) return false;
+    if (::stat((path / "..").c_str(), &parent) != 0) return false;
+    return self.st_dev != parent.st_dev;
+#endif
+}
+
+std::filesystem::path logDirectory(const RobotOptions& options) {
+    if (!options.log_dir.empty()) return options.log_dir;
+    const std::filesystem::path blackbox = "/mnt/blackbox";
+    if (isMountPoint(blackbox)) return blackbox;
 #ifdef _WIN32
     const char* home = std::getenv("USERPROFILE");
 #else
+    std::fprintf(stderr, "[log] %s is not mounted; logging to the home directory\n", blackbox.c_str());
     const char* home = std::getenv("HOME");
 #endif
     const std::filesystem::path base = home ? std::filesystem::path(home) : std::filesystem::path(".");
@@ -103,10 +128,10 @@ int main(int argc, char* argv[]) {
 
     std::unique_ptr<Logger> logger;
     try {
-        const std::filesystem::path log_dir = logDirectory();
-        std::filesystem::create_directories(log_dir);
-        const std::filesystem::path log_path = log_dir / "robot.log";
-        logger = std::make_unique<Logger>(log_path.string());
+        LoggerOptions log_options;
+        log_options.max_total_bytes = static_cast<std::uint64_t>(options.log_max_mb) * 1024 * 1024;
+        logger = std::make_unique<Logger>(logDirectory(options), log_options);
+        std::printf("Log: %s\n", logger->directory().string().c_str());
         logger->info("robot starting: cmd=", options.command_port,
                      " tlm=", options.telemetry_port, " video=", options.video_port);
     } catch (const std::exception& error) {
@@ -141,6 +166,7 @@ int main(int argc, char* argv[]) {
     std::thread slam;
     std::thread autonomy;
     std::thread mapping;
+    std::thread log_link;
     try {
         control = std::thread([&] {
             runSafely("cmd", state, [&] { runControlLoop(options, state, video_target); });
@@ -163,6 +189,16 @@ int main(int argc, char* argv[]) {
         mapping = std::thread([&] {
             runSafely("map", state, [&] { runMapLink(options, state); });
         });
+        // Not through runSafely: a failing log viewer must not stop the robot.
+        if (logger) {
+            log_link = std::thread([&] {
+                try {
+                    runLogLink(logger->directory(), state);
+                } catch (const std::exception& error) {
+                    std::fprintf(stderr, "[log] log channel failed: %s\n", error.what());
+                }
+            });
+        }
         while (state.running.load() && !stop_requested)
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
     } catch (const std::exception& exception) {
@@ -177,6 +213,7 @@ int main(int argc, char* argv[]) {
     if (slam.joinable()) slam.join();
     if (autonomy.joinable()) autonomy.join();
     if (mapping.joinable()) mapping.join();
+    if (log_link.joinable()) log_link.join();
 
     gst_deinit();
 #ifdef _WIN32
