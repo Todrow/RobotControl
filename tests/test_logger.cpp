@@ -49,7 +49,7 @@ fs::path freshDir(const char* name) {
 }
 
 void recordFormat() {
-    // Standard CRC-32, the one zlib and read_blackbox.py compute.
+    // Standard CRC-32, the one zlib computes.
     check(Logger::crc32("123456789") == 0xCBF43926u, "crc32 check value");
     const std::string sealed = Logger::sealRecord("0 hello");
     check(sealed.back() == '\n', "sealed record ends the line");

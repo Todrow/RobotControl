@@ -4,7 +4,7 @@
 //
 // Read-only and independent of the logger itself: it reads the segment files
 // the logger has already written, keeps the records whose CRC checks out and
-// drops a half-written last line, exactly like read_blackbox.py.
+// drops a half-written last line.
 // Failing to listen does not stop the robot -- logs are not worth a robot.
 
 #include <filesystem>
