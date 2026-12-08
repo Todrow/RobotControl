@@ -17,10 +17,10 @@
  * ограниченный и не обнулённый на 360°; знак — против часовой стрелки
  * положительный, если смотреть на робота сверху (см. YAW_SIGN ниже). Это
  * курс платы, а не абсолютный угол в системе координат SLAM — расба сама
- * берёт разницу между двумя показаниями. При отсутствии MPU6050 G всегда 0.
+ * берёт разницу между двумя показаниями. При отсутствии гироскопа G всегда 0.
  * Линия полнодуплексная: приём команд это не задерживает.
  *
- * Гироскоп MPU6050 (I2C, GPIO8=SDA, GPIO9=SCL) используется дважды:
+ * Гироскоп (I2C, GPIO8=SDA, GPIO9=SCL) используется дважды:
  * 1) коррекция руления — пока команда едет строго прямо (проценты на оба
  *    колеса равны и не нулевые, вперёд или назад), прошивка держит угловую
  *    скорость рыскания около нуля, подмешивая небольшую разницу в импульсы
@@ -28,12 +28,22 @@
  * 2) курс в телеметрии (G, выше) — копится всегда, вне зависимости от того,
  *    едет робот прямо или крутится, потому что на поворотах курс нужнее
  *    всего SLAM.
+ *
+ * На стенде датчик оказался не подлинным MPU6050 (WHO_AM_I=0x68), а
+ * MPU6500 (WHO_AM_I=0x70, см. systems/esp32/test/test.ino) — обычная история
+ * для дешёвых плат "GY-521": маркировка на плате не гарантирует, какой чип
+ * реально распаян. Библиотека Adafruit_MPU6050 в таком случае жёстко
+ * отбрасывает datchik как "не найден", хотя он совершенно рабочий — она
+ * сверяет WHO_AM_I и требует ровно 0x68. Поэтому здесь свой минимальный
+ * драйвер поверх Wire (mpuInit/mpuReadRegisters/mpuRead ниже): регистры
+ * PWR_MGMT_1/CONFIG/GYRO_CONFIG/ACCEL_CONFIG/ACCEL_XOUT_H и далее у
+ * MPU6050/6500/9250 совпадают по адресам (Invensense сохраняет карту
+ * регистров между поколениями), поэтому один и тот же код работает со всем
+ * семейством — WHO_AM_I читается только для лога, а не как условие отказа.
  */
 #include <Arduino.h>
 #include <ESP32Servo.h>
 #include <Wire.h>
-#include <Adafruit_MPU6050.h>
-#include <Adafruit_Sensor.h>
 
 const int UART_RX_PIN = 20;
 const int UART_TX_PIN = 21;
@@ -95,6 +105,29 @@ const uint32_t SOUND_REPORT_PERIOD_MS = 100;
 const int IMU_SDA_PIN = 8;
 const int IMU_SCL_PIN = 9;
 
+// Регистры общие для MPU6050/6500/9250 -- см. пояснение в шапке файла.
+const uint8_t MPU_REG_SMPLRT_DIV = 0x19;
+const uint8_t MPU_REG_CONFIG = 0x1A;         // DLPF
+const uint8_t MPU_REG_GYRO_CONFIG = 0x1B;
+const uint8_t MPU_REG_ACCEL_CONFIG = 0x1C;
+const uint8_t MPU_REG_ACCEL_XOUT_H = 0x3B;   // дальше подряд: accel, temp, gyro -- 14 байт
+const uint8_t MPU_REG_PWR_MGMT_1 = 0x6B;
+const uint8_t MPU_REG_WHO_AM_I = 0x75;
+
+// GYRO_CONFIG=0x08 -> ±500 °/с (65.5 LSB/(°/с)); ACCEL_CONFIG=0x08 -> ±4g;
+// CONFIG=0x04 -> DLPF ~20 Гц гиро/21 Гц акселерометр -- те же диапазоны и
+// полоса, что раньше задавались через Adafruit_MPU6050. Акселерометр эта
+// прошивка не читает (нужен только Z гироскопа), но диапазон всё равно
+// задаём -- иначе он остаётся на заводских ±2g, что не документировано нигде.
+const uint8_t MPU_GYRO_RANGE_500DPS = 0x08;
+const uint8_t MPU_ACCEL_RANGE_4G = 0x08;
+const uint8_t MPU_DLPF_21HZ = 0x04;
+const float MPU_GYRO_LSB_PER_DEG_S = 65.5f;
+
+// AD0 на плате притянут к GND (см. README) -- основной адрес 0x68; 0x69
+// пробуем на случай, если AD0 когда-нибудь перепаяют на VCC.
+uint8_t mpuAddress = 0x68;
+
 // Как часто пересчитывать коррекцию и переписывать импульсы ESC.
 const uint32_t YAW_CONTROL_PERIOD_MS = 20;
 // Пропорциональная и интегральная составляющие: мкс коррекции на 1°/с
@@ -124,7 +157,6 @@ uint16_t soundEvents = 0;
 uint32_t lastSoundEdgeMs = 0;
 uint32_t lastSoundReportMs = 0;
 
-Adafruit_MPU6050 mpu;
 bool imuReady = false;
 float yawRateBiasDegS = 0.0f;
 
@@ -197,22 +229,83 @@ void applyPulses() {
                                       LEFT_GAIN_PERMILLE, leftCorrectionUs));
 }
 
+// Пишет один регистр (например, включить датчик или задать диапазон).
+bool mpuWriteReg(uint8_t reg, uint8_t value) {
+  Wire.beginTransmission(mpuAddress);
+  Wire.write(reg);
+  Wire.write(value);
+  return Wire.endTransmission() == 0;
+}
+
+// Пакетное чтение len байт подряд начиная с reg -- false и endTransmission(),
+// и итоговое количество байт держим на строгом контроле, потому что при сбое
+// на линии (наводка, дребезг контакта) I2C-библиотека иногда отдаёт меньше
+// байт, чем попросили, без явной ошибки в endTransmission().
+bool mpuReadRegisters(uint8_t reg, uint8_t *buffer, uint8_t len) {
+  Wire.beginTransmission(mpuAddress);
+  Wire.write(reg);
+  if (Wire.endTransmission(false) != 0) return false;  // repeated start, шину не отпускаем
+  const uint8_t received = Wire.requestFrom(static_cast<int>(mpuAddress), static_cast<int>(len));
+  if (received != len) return false;
+  for (uint8_t i = 0; i < len; ++i) buffer[i] = Wire.read();
+  return true;
+}
+
+// Пробует адрес 0x68, затем 0x69 (см. mpuAddress выше). WHO_AM_I читается
+// только для отладочного лога -- см. шапку файла про то, почему его значение
+// не решает, работать с датчиком или нет.
+bool mpuInit() {
+  for (const uint8_t candidate : {static_cast<uint8_t>(0x68), static_cast<uint8_t>(0x69)}) {
+    mpuAddress = candidate;
+    uint8_t whoAmI = 0;
+    if (!mpuReadRegisters(MPU_REG_WHO_AM_I, &whoAmI, 1)) continue;
+#if defined(ARDUINO_USB_CDC_ON_BOOT) && ARDUINO_USB_CDC_ON_BOOT
+    Serial.printf("IMU на 0x%02X, WHO_AM_I=0x%02X\n", mpuAddress, whoAmI);
+#endif
+    // Выйти из sleep (сброс по умолчанию его включает), тактирование от
+    // гироскопа X -- рекомендация Invensense вместо внутреннего RC.
+    if (!mpuWriteReg(MPU_REG_PWR_MGMT_1, 0x01)) continue;
+    delay(50);  // датчику нужно время устояться после смены источника такта
+    mpuWriteReg(MPU_REG_SMPLRT_DIV, 0x00);
+    mpuWriteReg(MPU_REG_CONFIG, MPU_DLPF_21HZ);
+    mpuWriteReg(MPU_REG_GYRO_CONFIG, MPU_GYRO_RANGE_500DPS);
+    mpuWriteReg(MPU_REG_ACCEL_CONFIG, MPU_ACCEL_RANGE_4G);
+    return true;
+  }
+  return false;
+}
+
+// Один пакет ACCEL_XOUT_H..GYRO_ZOUT_L (14 байт) -- у MPU6050/6500/9250 эти
+// регистры идут подряд в одном и том же порядке. false оставляет все выходы
+// нулями, чтобы вызывающий код (sampleImu) не подмешал мусор в интеграл.
+bool mpuRead(float &gyroZDegS) {
+  uint8_t raw[14];
+  if (!mpuReadRegisters(MPU_REG_ACCEL_XOUT_H, raw, sizeof(raw))) {
+    gyroZDegS = 0.0f;
+    return false;
+  }
+  const int16_t rawGyroZ = static_cast<int16_t>((static_cast<uint16_t>(raw[12]) << 8) | raw[13]);
+  gyroZDegS = rawGyroZ / MPU_GYRO_LSB_PER_DEG_S;
+  return true;
+}
+
 // Читает гироскоп не чаще, чем раз в YAW_CONTROL_PERIOD_MS, и копит курс
 // (yawHeadingDeg) вне зависимости от того, что сейчас делают колёса — курс
 // на поворотах нужен телеметрии SLAM даже больше, чем на прямой. Возвращает
-// false, если рейт-лимит ещё не истёк или датчика нет; тогда sample не
-// трогается.
+// false, если рейт-лимит ещё не истёк, датчика нет или чтение не удалось;
+// тогда sample не трогается.
 bool sampleImu(ImuSample &sample) {
   if (!imuReady) return false;
   const uint32_t now = millis();
   if (static_cast<uint32_t>(now - lastImuSampleMs) < YAW_CONTROL_PERIOD_MS) return false;
+
+  float rawGyroZDegS = 0.0f;
+  if (!mpuRead(rawGyroZDegS)) return false;
+
   sample.dt = (lastImuSampleMs == 0) ? (YAW_CONTROL_PERIOD_MS / 1000.0f)
                                      : (now - lastImuSampleMs) / 1000.0f;
   lastImuSampleMs = now;
-
-  sensors_event_t accel, gyro, temperature;
-  mpu.getEvent(&accel, &gyro, &temperature);
-  sample.yawRateDegS = gyro.gyro.z * RAD_TO_DEG - yawRateBiasDegS;
+  sample.yawRateDegS = rawGyroZDegS - yawRateBiasDegS;
   yawHeadingDeg += sample.yawRateDegS * sample.dt;
   return true;
 }
@@ -239,13 +332,18 @@ void updateYawCorrection(const ImuSample &sample) {
 void calibrateGyroBias() {
   const int samples = 200;
   double sum = 0;
+  int ok = 0;
   for (int i = 0; i < samples; ++i) {
-    sensors_event_t accel, gyro, temperature;
-    mpu.getEvent(&accel, &gyro, &temperature);
-    sum += gyro.gyro.z * RAD_TO_DEG;
+    float gyroZDegS = 0.0f;
+    if (mpuRead(gyroZDegS)) {
+      sum += gyroZDegS;
+      ++ok;
+    }
     delay(5);
   }
-  yawRateBiasDegS = sum / samples;
+  // Редкий сбой чтения посреди калибровки не должен смещать среднее -- делим
+  // на число реально удавшихся выборок, а не на весь план.
+  yawRateBiasDegS = (ok > 0) ? static_cast<float>(sum / ok) : 0.0f;
 }
 
 // Опрос датчика без блокировки. Смена состояния принимается не чаще
@@ -358,22 +456,17 @@ void setup() {
 #endif
   delay(3000);
 
-  // MPU6050 калибруется здесь же: робот в эти секунды и так должен
+  // Гироскоп калибруется здесь же: робот в эти секунды и так должен
   // стоять неподвижно из-за паузы на арминг ESC выше.
   Wire.begin(IMU_SDA_PIN, IMU_SCL_PIN);
-  imuReady = mpu.begin();
-  if (imuReady) {
-    mpu.setAccelerometerRange(MPU6050_RANGE_4_G);
-    mpu.setGyroRange(MPU6050_RANGE_500_DEG);
-    mpu.setFilterBandwidth(MPU6050_BAND_21_HZ);
-    calibrateGyroBias();
-  }
+  imuReady = mpuInit();
+  if (imuReady) calibrateGyroBias();
 #if defined(ARDUINO_USB_CDC_ON_BOOT) && ARDUINO_USB_CDC_ON_BOOT
   if (imuReady) {
-    Serial.print("MPU6050 найден, смещение рысканья °/с: ");
+    Serial.print("Гироскоп найден, смещение рысканья °/с: ");
     Serial.println(yawRateBiasDegS);
   } else {
-    Serial.println("MPU6050 не найден на I2C (SDA=8, SCL=9) - коррекция курса выключена");
+    Serial.println("Гироскоп не найден на I2C (SDA=8, SCL=9) - коррекция курса выключена");
   }
 #endif
 
