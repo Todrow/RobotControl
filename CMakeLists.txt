@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 project(robot_control LANGUAGES CXX)
+include(CTest)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -43,6 +44,11 @@ if(BUILD_CONTROL)
         control/ui/log_dialog.cpp
     )
     set_target_properties(control PROPERTIES AUTOMOC ON WIN32_EXECUTABLE TRUE)
+    if(MSVC)
+        target_compile_options(control PRIVATE /W4)
+    else()
+        target_compile_options(control PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
     target_compile_definitions(control PRIVATE NOMINMAX)
     if(TARGET Qt6::EntryPointPrivate)
         target_link_libraries(control PRIVATE Qt6::EntryPointPrivate)
@@ -61,4 +67,8 @@ endif()
 if(BUILD_ROBOT)
     # Keep CMake's subdirectory separate from the Linux executable robot.
     add_subdirectory(robot robot-build)
+endif()
+
+if(BUILD_TESTING)
+    add_subdirectory(tests)
 endif()

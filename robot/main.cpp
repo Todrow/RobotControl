@@ -29,6 +29,7 @@
 #include "systems/rpi/link/map_link.h"
 #include "systems/rpi/link/telemetry_link.h"
 #include "systems/rpi/logging/logger.h"
+#include "systems/rpi/health/system_telemetry.h"
 
 // Assembly and nothing else: parse the options, start one thread per system,
 // wait, shut everything down. Every decision the robot makes lives in
@@ -60,7 +61,7 @@ bool isMountPoint(const std::filesystem::path& path) {
 std::filesystem::path logDirectory(const RobotOptions& options) {
     if (!options.log_dir.empty()) return options.log_dir;
     const std::filesystem::path blackbox = "/mnt/blackbox";
-    if (isMountPoint(blackbox)) return blackbox;
+    if (isMountPoint(blackbox)) return blackbox / "RobotControl";
 #ifdef _WIN32
     const char* home = std::getenv("USERPROFILE");
 #else
@@ -147,7 +148,7 @@ int main(int argc, char* argv[]) {
                 static_cast<unsigned>(options.map_port));
     std::printf("Lidar: %s. Red sectors %s drive commands toward them.\n",
                 options.lidar.source == LidarSource::Device ? "STL-19P device"
-                : options.lidar.source == LidarSource::Simulated ? "simulated (PLACEHOLDER distances)"
+                : options.lidar.source == LidarSource::Simulated ? "simulated room (hardware drive disabled)"
                                                                 : "disabled",
                 options.lidar.enforce ? "BLOCK" : "do NOT block (report-only)");
     std::printf("Drive UART: %s. Camera servos: %s. Telemetry: system sensors / NaN if unavailable.\n",
@@ -199,8 +200,63 @@ int main(int argc, char* argv[]) {
                 }
             });
         }
-        while (state.running.load() && !stop_requested)
+        const SystemTelemetrySource recorder_sensors;
+        auto next_health_sample = net::Clock::now();
+        uint64_t recorded_measurement = 0;
+        uint64_t recorded_failure = 0;
+        while (state.running.load() && !stop_requested) {
+            const auto request = state.measurement_requested.load();
+            const auto deadline = state.measurement_deadline_ns.load();
+            if (request > state.measurement_completed.load() && deadline != 0 &&
+                std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    net::Clock::now().time_since_epoch()).count() > deadline)
+                state.measurement_failed.store(request);
+            // Record on the robot even with no operator connected. Previously
+            // the black box contained only the two startup messages.
+            if (logger) {
+                const auto sectors = state.obstacles.statuses(
+                    std::chrono::milliseconds(options.lidar.max_age_ms));
+                const auto map = state.map.snapshot();
+                logger->info("sample mode=", static_cast<int>(state.mode.load()),
+                    " drive=", static_cast<int>(state.drive_direction.load()),
+                    " speed=", state.drive_speed.load(), " sectors=",
+                    static_cast<int>(sectors[0]), ',', static_cast<int>(sectors[1]), ',',
+                    static_cast<int>(sectors[2]), ',', static_cast<int>(sectors[3]), ',',
+                    static_cast<int>(sectors[4]), ',', static_cast<int>(sectors[5]),
+                    " x=", map ? map->pose.x : proto::UNKNOWN_TELEMETRY_VALUE,
+                    " y=", map ? map->pose.y : proto::UNKNOWN_TELEMETRY_VALUE,
+                    " theta=", map ? map->pose.theta : proto::UNKNOWN_TELEMETRY_VALUE,
+                    " match=", map ? map->match_score : 0.0f,
+                    " light_raw=", state.light_value.load(), " light_mv=", state.light_millivolts.load(),
+                    " light_age_ms=", state.light_stamp_ns.load() == 0 ? -1 :
+                        (std::chrono::duration_cast<std::chrono::nanoseconds>(net::Clock::now().time_since_epoch()).count() -
+                         state.light_stamp_ns.load()) / 1000000,
+                    " video_quality=", state.video_quality.load(),
+                    " map_age_ms=", map ? std::chrono::duration_cast<std::chrono::milliseconds>(
+                        net::Clock::now() - map->stamp).count() : -1);
+                const auto completed = state.measurement_completed.load();
+                if (completed > recorded_measurement) {
+                    logger->info("measurement id=", completed, " light_raw=", state.light_value.load(),
+                        " millivolts=", state.light_millivolts.load(),
+                        " x=", map ? map->pose.x : proto::UNKNOWN_TELEMETRY_VALUE,
+                        " y=", map ? map->pose.y : proto::UNKNOWN_TELEMETRY_VALUE);
+                    recorded_measurement = completed;
+                }
+                if (state.measurement_failed.load() > recorded_failure) {
+                    recorded_failure = state.measurement_failed.load();
+                    logger->error("measurement id=", recorded_failure,
+                        " failed: stationary measurement unavailable (no fresh ESP32 light data)");
+                }
+                if (net::Clock::now() >= next_health_sample) {
+                    const auto health = recorder_sensors.sample();
+                    const auto camera = state.appliedCamera();
+                    logger->info("health cpu=", health.cpu_temp, " battery=", health.battery_level,
+                                 " pitch=", camera.pitch, " yaw=", camera.yaw);
+                    next_health_sample = net::Clock::now() + std::chrono::seconds(1);
+                }
+            }
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
     } catch (const std::exception& exception) {
         std::fprintf(stderr, "Cannot start worker threads: %s\n", exception.what());
         state.failed.store(true);

@@ -1,6 +1,7 @@
 #pragma once
 #include <QWidget>
 #include <gst/gst.h>
+class QTimer;
 
 // RTP/H264 over UDP -> decoded straight into a native Qt widget via
 // GstVideoOverlay, so no frame ever crosses into Qt's paint path.
@@ -22,4 +23,5 @@ private:
     GstElement* pipeline_ = nullptr;
     GstElement* sink_ = nullptr;
     guintptr window_ = 0;
+    QTimer* bus_timer_ = nullptr;
 };

@@ -1,6 +1,7 @@
 #include "systems/rpi/link/socket_utils.h"
 
 #include "systems/rpi/link/map_link.h"
+#include <cmath>
 
 #include <chrono>
 #include <cstdio>
@@ -21,6 +22,7 @@ uint8_t wireMode(ControlMode mode) noexcept {
     switch (mode) {
         case ControlMode::Explore: return mapproto::MODE_EXPLORE;
         case ControlMode::Goto: return mapproto::MODE_GOTO;
+        case ControlMode::Return: return mapproto::MODE_RETURN;
         case ControlMode::Manual: break;
     }
     return mapproto::MODE_MANUAL;
@@ -110,6 +112,16 @@ std::vector<uint8_t> buildFrame(const MapSnapshot& snapshot, ControlMode mode,
 // connection has to come down -- there is no resynchronisation in a stream with
 // no message boundaries beyond the lengths themselves.
 bool handleRequest(net::Socket& client, const mapproto::FrameHeader& header, RobotState& state) {
+    if (header.type == mapproto::MSG_MEASURE && header.length == 0) {
+        const auto now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+            net::Clock::now().time_since_epoch()).count();
+        state.mode_requested.store(ControlMode::Manual);
+        state.measurement_ready_after_ns.store(now_ns + 500000000);
+        state.measurement_hold_until_ns.store(now_ns + 1000000000);
+        state.measurement_deadline_ns.store(now_ns + 1000000000);
+        state.measurement_requested.fetch_add(1);
+        return true;
+    }
     if (header.type == mapproto::MSG_MODE && header.length == 1) {
         uint8_t wanted = 0;
         if (net::recvExact(client.get(), &wanted, sizeof(wanted),
@@ -131,6 +143,8 @@ bool handleRequest(net::Socket& client, const mapproto::FrameHeader& header, Rob
                            net::Clock::now() + std::chrono::seconds(1),
                            state.running) != net::IoResult::Ok)
             return false;
+        if (!std::isfinite(body.x) || !std::isfinite(body.y) ||
+            std::fabs(body.x) >= 19.0f || std::fabs(body.y) >= 19.0f) return false;
         // The point first, the mode second. Autonomy reads them in that order
         // too, so there is no instant at which it is in Goto with nowhere named.
         state.goal_request.post(WorldPoint{body.x, body.y});

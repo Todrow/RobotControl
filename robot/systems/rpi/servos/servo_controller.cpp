@@ -221,7 +221,9 @@ bool ServoController::prepareChannel(Channel& channel) {
     if (!writeNumber(export_path_, static_cast<unsigned>(channel.number), &channel.exported))
         return false;
 
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+    // udev grants the gpio group access asynchronously after export. Existence
+    // alone is insufficient: attributes initially belong to root on Pi OS.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
     while (true) {
         bool ready = true;
         for (const std::string* path : {&channel.enable_path, &channel.period_path,
@@ -229,11 +231,11 @@ bool ServoController::prepareChannel(Channel& channel) {
             std::error_code error;
             const bool exists = std::filesystem::exists(*path, error);
             if (error) return fileError(*path, "inspect", error.value());
-            ready = ready && exists;
+            ready = ready && exists && ::access(path->c_str(), W_OK) == 0;
         }
         if (ready) break;
         if (std::chrono::steady_clock::now() >= deadline) {
-            std::fprintf(stderr, "[servo] PWM attributes did not appear under %s within 500 ms\n",
+            std::fprintf(stderr, "[servo] PWM attributes are not writable under %s within 2 seconds\n",
                          channel.path.c_str());
             return false;
         }

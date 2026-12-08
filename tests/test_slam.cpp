@@ -9,6 +9,8 @@
 #include "control/auto/slam.h"
 
 #include <cmath>
+#include <algorithm>
+#include <limits>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -199,7 +201,44 @@ int main() {
     // A scan of nothing must not move the robot or touch the map.
     const Pose2D before = slam.pose();
     check(!slam.update(LaserScan{}), "an empty scan must be rejected");
+    check(slam.matchScore() == 0.0f, "a rejected empty scan invalidates localisation quality");
     check(slam.pose().x == before.x && slam.pose().y == before.y, "a rejected scan must not move");
+    {
+        Slam stationary(options);
+        check(stationary.update(scanAt(walls, {})), "stationary map is seeded at its origin");
+        for (int i = 0; i < 10; ++i) {
+            const Pose2D wobble{.02f, -.02f, .01f};
+            check(stationary.update(scanAt(walls, wobble), std::nullopt, true), "small stationary scan wobble is accepted");
+            check(stationary.pose().x == 0 && stationary.pose().y == 0 && stationary.pose().theta == 0,
+                  "sensor wobble must not accumulate into chassis motion at rest");
+        }
+    }
+
+    // Multiple beams in one revolution are correlated observations. A hit must
+    // win over other rays crossing its cell, regardless of beam order.
+    {
+        LaserScan mixed;
+        for (int i = 0; i < 60; ++i) mixed.points.push_back({1.0f, 0.0f});
+        for (int i = 0; i < 60; ++i) mixed.points.push_back({2.0f, 0.0f});
+        Slam first(options), reversed(options);
+        check(first.update(mixed), "mixed hit/traversal scan seeds a map");
+        std::reverse(mixed.points.begin(), mixed.points.end());
+        check(reversed.update(mixed), "reversed beam order seeds a map");
+        int x = 0, y = 0;
+        OccupancyGrid::toCell(1.0f, 0.0f, x, y);
+        check(first.grid().cell(x, y) == Cell::Occupied, "traversals cannot erase a same-scan hit");
+        check(first.grid().raw() == reversed.grid().raw(), "mapping is independent of beam order");
+
+        LaserScan gap;
+        for (int i = 0; i < 60; ++i) gap.points.push_back({3.0f, 0.0f});
+        for (int i = 0; i < 60; ++i) gap.points.push_back({0.0f, 3.0f});
+        Slam blind(options);
+        check(blind.update(gap), "separated groups seed a map");
+        OccupancyGrid::toCell(1.0f, 1.0f, x, y);
+        check(blind.grid().at(x, y) == 0, "missing angular wedge must not be painted free");
+        gap.points[0].x = std::numeric_limits<float>::quiet_NaN();
+        check(!blind.update(gap), "non-finite scan coordinates rejected before grid indexing");
+    }
 
     if (failures != 0) {
         std::fprintf(stderr, "SLAM test failed: %d check(s)\n", failures);

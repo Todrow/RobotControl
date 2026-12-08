@@ -54,7 +54,8 @@ public:
     // -- neither pose nor map nor the heading baseline -- because writing a
     // badly located scan into the grid corrupts the map permanently, and a
     // corrupt map makes every later match worse.
-    bool update(const LaserScan& scan, std::optional<float> yaw_heading_deg = std::nullopt);
+    bool update(const LaserScan& scan, std::optional<float> yaw_heading_deg = std::nullopt,
+                bool stationary = false);
 
     // Throw the map away and start again, with the robot back at the origin.
     //
@@ -88,7 +89,7 @@ private:
 
     // Clear the cells between the robot and a world point, without ever placing
     // a wall.
-    void traceFree(int rx, int ry, float wx, float wy);
+    void traceFree(int rx, int ry, float wx, float wy, std::vector<uint8_t>& observations);
 
     // Rebuild both search fields from the grid, after integration.
     void rebuildFields();

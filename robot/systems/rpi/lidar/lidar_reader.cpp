@@ -11,6 +11,8 @@
 #include "systems/rpi/lidar/lidar_reader.h"
 #include "systems/rpi/lidar/lidar_distances.h"
 #include "systems/rpi/lidar/scan.h"
+#include "systems/rpi/lidar/scan_processing.h"
+#include "systems/rpi/drive/drive_controller.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -38,31 +40,6 @@ using LidarDriver = ldlidar::LDLidarDriverLinuxInterface;
 constexpr ldlidar::LDType kLidarType = ldlidar::LDType::LD_19;
 constexpr uint32_t kBaudrate = 230400;
 
-// The circle is split into six 60-degree zones centred on the sector directions,
-// so together they cover it without gaps. Zone i is proto::Sector i: forward,
-// forward-right, back-right, back, back-left, forward-left.
-constexpr float kZoneHalfWidthDeg = 30.0f;
-constexpr float kZoneCenterDeg[proto::SECTOR_COUNT] = {0.0f, 60.0f, 120.0f, 180.0f, 240.0f, 300.0f};
-
-// Where the lidar's own zero points. 0 = the arrow printed on its case looks
-// forward; turn the device on the robot or change this, not both.
-constexpr float kFrontOffsetDeg = 0.0f;
-
-// Set to true if left and right come out mirrored, i.e. the angle grows the
-// other way round on this unit.
-constexpr bool kMirrorAngle = false;
-
-// Closer than this is noise around the axis. The far clamp is per-run
-// (LidarOptions::sector_range_mm, passed into readDistances): a reading past it
-// is dropped and a sector with no echo in range reads as exactly that value, so
-// every sector always carries a number.
-constexpr float kMinValidMm = 20.0f;
-constexpr float kMaxRangeMm = 10000.0f;
-
-// SLAM needs the opposite of the sector clamp above: everything the device can
-// actually see. At 500 mm no map would ever form -- the robot would be walking
-// around inside a half-metre bubble. The STL-19P is specified to 12 m; readings
-// past that are noise, not walls.
 constexpr float kScanMaxRangeMm = 12000.0f;
 
 // How long to wait for the port to name itself / for the first scan.
@@ -70,29 +47,6 @@ constexpr int64_t kCommTimeoutMs = 2000;
 // Consecutive failed reads before the device is closed and reopened. At the
 // default period that is a couple of seconds of silence.
 constexpr int kMaxReadFailures = 20;
-
-float normAngle(float a) {
-    while (a < 0.0f) a += 360.0f;
-    while (a >= 360.0f) a -= 360.0f;
-    return a;
-}
-
-// Raw lidar angle -> robot angle: front offset first, then the mirror.
-float toRobotAngle(float raw) {
-    float a = raw - kFrontOffsetDeg;
-    if (kMirrorAngle) a = -a;
-    return normAngle(a);
-}
-
-// Which sector the angle falls into, or -1 if it falls outside every zone.
-int sectorOfAngle(float robot_angle) {
-    for (int sector = 0; sector < proto::SECTOR_COUNT; ++sector) {
-        float rel = normAngle(robot_angle - kZoneCenterDeg[sector]);
-        if (rel > 180.0f) rel -= 360.0f;
-        if (std::fabs(rel) <= kZoneHalfWidthDeg) return sector;
-    }
-    return -1;
-}
 
 // ---------------------------------------------------------------------------
 //  Port discovery. Nothing is configured: every serial device the system
@@ -157,12 +111,14 @@ void closeLidar(LidarDriver* driver) {
 
 // Opens the first port that actually answers as a lidar. Returns nullptr if no
 // port did; the caller retries, so a lidar plugged in later is still found.
-LidarDriver* openLidar(std::string& opened_port) {
-    for (const std::string& port : candidatePorts()) {
+LidarDriver* openLidar(std::string& opened_port, const LidarOptions& options) {
+    const auto ports = options.device.empty() ? candidatePorts() :
+        std::vector<std::string>{options.device};
+    for (const std::string& port : ports) {
         LidarDriver* driver = LidarDriver::Create();
         driver->RegisterGetTimestampFunctional([]() -> uint64_t {
             return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                             std::chrono::system_clock::now().time_since_epoch())
+                                             std::chrono::steady_clock::now().time_since_epoch())
                                              .count());
         });
         driver->EnablePointCloudDataFilter(true);  // drops the trailing false points
@@ -179,81 +135,7 @@ LidarDriver* openLidar(std::string& opened_port) {
     return nullptr;
 }
 
-// ---------------------------------------------------------------------------
-//  One revolution of points -> the nearest obstacle per sector, in millimetres.
-//  A zone with no echo within range reads as max_range_mm rather than NaN: the
-//  reading is real, it just says "nothing closer than the clamp".
-// ---------------------------------------------------------------------------
-// The same revolution as readDistances(), kept whole and turned into Cartesian
-// points in the robot frame. The device measures angles clockwise from the nose,
-// so y is negated: the rest of the autonomy code uses x forward, y left and
-// counter-clockwise angles, and the conversion belongs here, once, rather than
-// inside every trig call in SLAM.
-LaserScan buildScan(const ldlidar::Points2D& scan) {
-    LaserScan out;
-    out.points.reserve(scan.size());
-    for (const ldlidar::PointData& point : scan) {
-        const float millimetres = static_cast<float>(point.distance);
-        if (millimetres < kMinValidMm || millimetres > kScanMaxRangeMm) continue;
-        const float radians = toRobotAngle(point.angle) * 3.14159265358979f / 180.0f;
-        const float metres = millimetres / 1000.0f;
-        out.points.push_back({metres * std::cos(radians), -metres * std::sin(radians)});
-    }
-    out.stamp = std::chrono::steady_clock::now();
-    return out;
-}
-
-LidarDistances readDistances(const ldlidar::Points2D& scan, float max_range_mm) {
-    std::array<float, proto::SECTOR_COUNT> nearest;
-    nearest.fill(max_range_mm);
-    for (const ldlidar::PointData& point : scan) {
-        const float millimetres = static_cast<float>(point.distance);
-        if (millimetres < kMinValidMm || millimetres > max_range_mm) continue;
-        const int sector = sectorOfAngle(toRobotAngle(point.angle));
-        if (sector < 0) continue;
-        nearest[static_cast<size_t>(sector)] =
-            std::min(nearest[static_cast<size_t>(sector)], millimetres);
-    }
-
-    LidarDistances distances;
-    distances.forward       = nearest[proto::SECTOR_FORWARD];
-    distances.forward_right = nearest[proto::SECTOR_FORWARD_RIGHT];
-    distances.back_right    = nearest[proto::SECTOR_BACK_RIGHT];
-    distances.back          = nearest[proto::SECTOR_BACK];
-    distances.back_left     = nearest[proto::SECTOR_BACK_LEFT];
-    distances.forward_left  = nearest[proto::SECTOR_FORWARD_LEFT];
-    return distances;
-}
-
-// ---------------------------------------------------------------------------
-//  No hardware is read here. Each sector sweeps 150..1150 mm on its own offset,
-//  so every threshold band shows up in the operator's display and the colours
-//  can be checked without a lidar attached.
-// ---------------------------------------------------------------------------
-LidarDistances simulatedDistances(float phase) {
-    const auto sweep = [phase](int sector) {
-        return 650.0f + 500.0f * std::sin(phase + static_cast<float>(sector) * 1.05f);
-    };
-    LidarDistances distances;
-    distances.forward       = sweep(proto::SECTOR_FORWARD);
-    distances.forward_right = sweep(proto::SECTOR_FORWARD_RIGHT);
-    distances.back_right    = sweep(proto::SECTOR_BACK_RIGHT);
-    distances.back          = sweep(proto::SECTOR_BACK);
-    distances.back_left     = sweep(proto::SECTOR_BACK_LEFT);
-    distances.forward_left  = sweep(proto::SECTOR_FORWARD_LEFT);
-    return distances;
-}
-
-// ---------------------------------------------------------------------------
-//  Simulated room, for --lidar-source sim.
-//
-//  Exists so the whole autonomy path -- SLAM, the explorer, the map channel and
-//  the operator display -- can be run and watched on a desktop with no robot,
-//  no lidar and no serial port. It is a debugging aid and nothing more: the
-//  robot only turns on the spot here, so it exercises the pipeline, not the
-//  driving. The room has a doorway on purpose, otherwise it would be sealed and
-//  the explorer would correctly report that there is nowhere left to go.
-// ---------------------------------------------------------------------------
+// Deterministic virtual room for exercising the actual command -> scan -> map path.
 struct SimSegment {
     float ax, ay, bx, by;
 };
@@ -262,6 +144,10 @@ const SimSegment kSimRoom[] = {
     {-2.5f, -2.0f, 2.5f, -2.0f},  {2.5f, -2.0f, 2.5f, 2.0f},
     {2.5f, 2.0f, 0.6f, 2.0f},     // wall stops short: doorway from 0.6 to -0.6
     {-0.6f, 2.0f, -2.5f, 2.0f},   {-2.5f, 2.0f, -2.5f, -2.0f},
+    // A corridor beyond the door supplies real far returns. An infinite void
+    // would correctly be Unknown and stop a 360-degree turn as a blind sector.
+    {0.6f, 2.0f, 0.6f, 4.0f}, {-0.6f, 2.0f, -0.6f, 4.0f},
+    {-0.6f, 4.0f, 0.6f, 4.0f},
     {1.0f, 0.2f, 1.4f, 0.2f},     {1.4f, 0.2f, 1.4f, 0.6f},
     {1.4f, 0.6f, 1.0f, 0.6f},     {1.0f, 0.6f, 1.0f, 0.2f},
 };
@@ -283,12 +169,12 @@ float simCastRay(float ox, float oy, float angle) {
     return nearest;
 }
 
-LaserScan simulatedScan(float heading) {
+LaserScan simulatedScan(const Pose2D& pose) {
     LaserScan scan;
     scan.points.reserve(360);
     for (int degree = 0; degree < 360; ++degree) {
         const float bearing = static_cast<float>(degree) * 3.14159265358979f / 180.0f;
-        const float range = simCastRay(0.0f, 0.0f, heading + bearing);
+        const float range = simCastRay(pose.x, pose.y, pose.theta + bearing);
         if (range <= 0.0f || range > kScanMaxRangeMm / 1000.0f) continue;
         scan.points.push_back({range * std::cos(bearing), range * std::sin(bearing)});
     }
@@ -297,22 +183,41 @@ LaserScan simulatedScan(float heading) {
 }
 
 void runSimulated(const RobotOptions& options, RobotState& state) {
-    float phase = 0.0f;
-    float heading = 0.0f;
-    auto next = net::Clock::now();
+    Pose2D pose;
+    auto previous = net::Clock::now();
+    auto next = previous;
     while (state.running.load()) {
-        const float commanded_mm_s = state.drive_speed.load() * options.lidar.zone.max_speed_mm_s;
-        state.obstacles.update(simulatedDistances(phase), options.lidar.zone, commanded_mm_s,
-                               state.drive_direction.load());
-        // The scan comes from the virtual room, not from the sector sweep above:
-        // those placeholder distances are a display test and would make no sense
-        // as a map.
-        state.scans.publish(simulatedScan(heading));
-        heading += 0.02f;
-        if (heading > 6.2831853f) heading -= 6.2831853f;
+        const auto now = net::Clock::now();
+        const float dt = std::min(0.2f, std::chrono::duration<float>(now - previous).count());
+        previous = now;
+        const auto direction = state.drive_direction.load();
+        const float speed = state.drive_speed.load();
+        const auto wheels = driveWheelPower({direction, speed});
+        const float vr = wheels.right * options.lidar.zone.max_speed_mm_s / 100000.0f;
+        const float vl = wheels.left * options.lidar.zone.max_speed_mm_s / 100000.0f;
+        constexpr float simulated_track_m = 0.20f; // simulation geometry, not a hardware measurement
+        const float turn = (vr - vl) / simulated_track_m * dt;
+        const float distance = (vr + vl) * 0.5f * dt;
+        pose.x += distance * std::cos(pose.theta + turn * 0.5f);
+        pose.y += distance * std::sin(pose.theta + turn * 0.5f);
+        pose.theta = std::remainder(pose.theta + turn, 2.0f * lidar_processing::kPi);
+        auto scan = simulatedScan(pose);
+        ldlidar::Points2D polar;
+        polar.reserve(scan.size());
+        for (const auto& point : scan.points) {
+            const float angle = lidar_processing::robotAngle(
+                -std::atan2(point.y, point.x) * 180.0f / lidar_processing::kPi, 0.0f, false);
+            polar.emplace_back(angle, static_cast<uint16_t>(std::hypot(point.x, point.y) * 1000.0f), 100);
+        }
+        const auto converted = lidar_processing::convert(polar,
+            static_cast<float>(options.lidar.sector_range_mm), 0.0f, false, options.lidar.footprint);
+        state.obstacles.update(converted.distances, options.lidar.zone,
+            speed * options.lidar.zone.max_speed_mm_s, direction, scan.stamp, &converted.turn_distances);
+        state.scans.publish(std::move(scan));
+        if (options.simulate_light) {
+            state.publishLightSample(2048, 1250);
+        }
 
-        phase += 0.06f;
-        if (phase > 6.2831853f) phase -= 6.2831853f;
         next += std::chrono::milliseconds(options.lidar.period_ms);
         // A late cycle must not turn into a burst of catch-up samples.
         if (next < net::Clock::now()) next = net::Clock::now();
@@ -357,7 +262,7 @@ void runLidarReader(const RobotOptions& options, RobotState& state) {
 
     while (state.running.load()) {
         if (driver == nullptr) {
-            driver = openLidar(port);
+            driver = openLidar(port, options.lidar);
             if (driver == nullptr) {
                 // No lidar on any port yet. Publishing nothing leaves every
                 // sector Unknown, which is what an unmeasured sector is.
@@ -374,12 +279,27 @@ void runLidarReader(const RobotOptions& options, RobotState& state) {
             read_failures = 0;
             const float commanded_mm_s =
                 state.drive_speed.load() * options.lidar.zone.max_speed_mm_s;
+            auto converted = lidar_processing::convert(scan,
+                static_cast<float>(options.lidar.sector_range_mm),
+                options.lidar.front_offset_deg, options.lidar.mirror_angle, options.lidar.footprint);
+            // SDK timestamps use the registered steady clock. Age from the
+            // oldest beam, not publication time: queued scans must not look new.
+            auto stamp = net::Clock::now();
+            for (const auto& point : scan) {
+                if (point.stamp == 0) continue;
+                const auto beam = net::Clock::time_point(std::chrono::duration_cast<net::Clock::duration>(
+                    std::chrono::nanoseconds(point.stamp)));
+                stamp = std::min(stamp, beam);
+            }
+            if (net::Clock::now() - stamp > std::chrono::milliseconds(options.lidar.max_age_ms))
+                continue;
+            converted.scan.stamp = stamp;
             state.obstacles.update(
-                readDistances(scan, static_cast<float>(options.lidar.sector_range_mm)),
-                options.lidar.zone, commanded_mm_s, state.drive_direction.load());
+                converted.distances,
+                options.lidar.zone, commanded_mm_s, state.drive_direction.load(), stamp, &converted.turn_distances);
             // Second, independent product: the full revolution for SLAM. The
             // verdicts above are unaffected by anything that happens to it.
-            state.scans.publish(buildScan(scan));
+            state.scans.publish(std::move(converted.scan));
         } else if (++read_failures >= kMaxReadFailures) {
             // Unplugged, unpowered or wedged. Drop the handle and look for it
             // again; the last sample ages out to Unknown on its own.

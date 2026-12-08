@@ -25,47 +25,23 @@ inline bool validThresholds(const ObstacleThresholds& thresholds) noexcept {
     return thresholds.red_mm > 0.0f && thresholds.yellow_mm > thresholds.red_mm;
 }
 
-// Speed-scaled braking zone. The red threshold is not a fixed distance any more:
-// it grows with how fast the gap to the obstacle in a sector is closing, so a
-// fast approach trips STOP earlier and a slow crawl still lets the hull get
-// close. This struct is pure policy -- the closing speed itself is measured
-// elsewhere (ObstacleState::update, from consecutive lidar scans and the
-// operator's commanded speed) and passed in.
-//
-//   red_eff    = clamp(red_base_mm + lookahead_s * closing_mm_s, red_base, red_max)
-//   yellow_eff = red_eff + yellow_margin_mm
-//
-// lookahead_s is "how many seconds of the current closing motion to keep as
-// margin": at 0.9 s and a 400 mm/s approach the zone grows by 360 mm.
-// All distances are ranges from the LIDAR, which sits at the centre of the
-// hull. The hull is 10 cm in every direction, so a 200 mm reading is 100 mm of
-// clear air in front of the bumper -- subtract the hull radius before reasoning
-// about how much room the robot really has.
+// All distances here are gaps from the measured hull, not sensor ranges.
+// Required gap = clearance + v * reaction_time + v^2 / (2 * deceleration).
+// The speed/deceleration defaults are provisional until measured on the floor.
 struct BrakingZone {
-    // 150 mm from the centre is 50 mm of clearance from the 10 cm hull. At the
-    // autonomy speed of roughly 155 mm/s the robot covers about 8 mm before the
-    // wheels come to rest, so that is still a margin of six to one -- but it is
-    // close enough to lidar noise that this is the floor, not a number to keep
-    // lowering. It is set by what has to fit through a doorway: the planner
-    // keeps 200 mm, and the gate must stop nearer than the planner routes or the
-    // two deadlock.
-    float red_base_mm = 150.0f;      // the zone at rest / when the gap is not closing
-    float red_max_mm = 700.0f;       // clamp: the zone never grows past this
-    float yellow_margin_mm = 80.0f;  // yellow threshold = effective red + this
-    // Was 0.9 s, which reserved nearly a second of travel as margin for a robot
-    // that stops in about a tenth of one. At the autonomy speed that pushed the
-    // effective zone out to 390 mm -- 290 mm of clear air in front of a 10 cm
-    // hull -- while the planner routed to within 200 mm, so the planner kept
-    // proposing paths the gate then refused and the robot stood still. At 0.2 s
-    // the zone reaches 181 mm when exploring, just inside what the planner
-    // keeps, and still twice the stopping time.
-    float lookahead_s = 0.2f;        // seconds of closing motion kept as margin
-    float max_speed_mm_s = 500.0f;   // wheel speed at full throttle; converts the
-                                     // 0..1 commanded speed into mm/s for the floor
+    float red_base_mm = 100.0f;
+    float red_max_mm = 700.0f;
+    float yellow_margin_mm = 80.0f;
+    float lookahead_s = 0.40f;
+    float max_speed_mm_s = 500.0f;
+    float deceleration_mm_s2 = 600.0f;
 };
 
 inline bool validBrakingZone(const BrakingZone& zone) noexcept {
-    return zone.red_base_mm > 0.0f && zone.red_max_mm >= zone.red_base_mm &&
+    return std::isfinite(zone.red_base_mm) && std::isfinite(zone.red_max_mm) &&
+           std::isfinite(zone.yellow_margin_mm) && std::isfinite(zone.lookahead_s) &&
+           std::isfinite(zone.max_speed_mm_s) && std::isfinite(zone.deceleration_mm_s2) &&
+           zone.deceleration_mm_s2 > 0.0f && zone.red_base_mm > 0.0f && zone.red_max_mm >= zone.red_base_mm &&
            zone.yellow_margin_mm > 0.0f && zone.lookahead_s >= 0.0f &&
            zone.max_speed_mm_s > 0.0f;
 }
@@ -74,7 +50,8 @@ inline bool validBrakingZone(const BrakingZone& zone) noexcept {
 // the gap is shrinking) at which its nearest obstacle is closing. A non-positive
 // speed -- stable gap, or backing away -- leaves the zone at red_base_mm.
 inline ObstacleThresholds thresholdsFor(const BrakingZone& zone, float closing_mm_s) noexcept {
-    const float extra = closing_mm_s > 0.0f ? zone.lookahead_s * closing_mm_s : 0.0f;
+    const float extra = closing_mm_s > 0.0f ? zone.lookahead_s * closing_mm_s +
+        closing_mm_s * closing_mm_s / (2.0f * zone.deceleration_mm_s2) : 0.0f;
     float red = zone.red_base_mm + extra;
     if (red > zone.red_max_mm) red = zone.red_max_mm;
     return {red, red + zone.yellow_margin_mm};
@@ -91,16 +68,12 @@ inline SectorStatuses unknownStatuses() {
 inline proto::SectorStatus classify(float millimetres,
                                     const ObstacleThresholds& thresholds) noexcept {
     if (!std::isfinite(millimetres) || millimetres <= 0.0f) return proto::SectorStatus::Unknown;
-    if (millimetres < thresholds.red_mm) return proto::SectorStatus::Red;
+    if (millimetres <= thresholds.red_mm) return proto::SectorStatus::Red;
     if (millimetres < thresholds.yellow_mm) return proto::SectorStatus::Yellow;
     return proto::SectorStatus::Green;
 }
 
-// CALL SITE RULE: these run in exactly one place, ObstacleState::update() in
-// state.h. Telemetry and the drive gate read the published verdict instead of
-// re-deriving it. A second caller means a second copy of the thresholds, and
-// sooner or later the two disagree: the operator sees a clear sector while the
-// robot refuses to move, or worse, the reverse.
+// ObstacleState owns classification, for both acquisition and command updates.
 inline SectorStatuses evaluate(const LidarDistances& distances,
                                const ObstacleThresholds& thresholds) {
     SectorStatuses statuses = unknownStatuses();

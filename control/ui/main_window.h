@@ -3,6 +3,7 @@
 #include <QMainWindow>
 #include <QPoint>
 #include <deque>
+#include <QFile>
 
 #include "../input/input_controller.h"
 #include "../net/connection_manager.h"
@@ -97,4 +98,5 @@ private:
     // What the ROBOT reports it is doing, not what the button last asked for.
     uint8_t mode_ = mapproto::MODE_MANUAL;
     bool map_link_up_ = false;
+    QFile telemetry_file_;
 };

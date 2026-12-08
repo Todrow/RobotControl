@@ -27,7 +27,7 @@ void MapClient::stop() {
 void MapClient::requestExplore(bool enabled) {
     std::lock_guard<std::mutex> lock(mtx_);
     want_explore_ = enabled;
-    mode_pending_ = true;
+    mode_pending_ = !enabled || connected_.load();
     // Asking for a mode cancels a tap that has not gone out yet: the two would
     // otherwise arrive in whichever order the socket felt like.
     goal_pending_ = false;
@@ -58,10 +58,9 @@ bool MapClient::sendMode() {
     std::memcpy(bytes, &header, sizeof(header));
     bytes[sizeof(header)] = body;
     if (conn_.sendAll(bytes, sizeof(bytes)) == TcpConnection::Result::Ok) return true;
-    // The socket closed itself; the reconnect below picks it up and the request
-    // is re-armed so the button press is not silently lost.
+    // Reconnect may retry cancellation, but never starts a stale inspection.
     std::lock_guard<std::mutex> lock(mtx_);
-    mode_pending_ = true;
+    mode_pending_ = !enabled; // retry STOP only; a one-shot inspection must not replay
     return false;
 }
 
@@ -107,7 +106,23 @@ void MapClient::sendPendingRequests() {
     // beside it belongs to the map about to be discarded.
     if (!sendReset()) return;
     if (!sendMode()) return;
+    if (!sendMeasurement()) return;
     sendGoal();
+}
+
+void MapClient::requestMeasurement() {
+    std::lock_guard<std::mutex> lock(mtx_);
+    measurement_pending_ = connected_.load(); // never replay a sticker event after reconnect
+}
+
+bool MapClient::sendMeasurement() {
+    {
+        std::lock_guard<std::mutex> lock(mtx_);
+        if (!measurement_pending_) return true;
+        measurement_pending_ = false;
+    }
+    const mapproto::FrameHeader header{mapproto::MSG_MEASURE, 0};
+    return conn_.sendAll(&header, sizeof(header)) == TcpConnection::Result::Ok;
 }
 
 bool MapClient::readFrame() {

@@ -35,43 +35,24 @@ enum class ControlMode : uint8_t {
     Manual = 0,
     Explore = 1,
     Goto = 2,
+    Return = 3,
 };
 
 // Latest obstacle verdict: the lidar thread writes, the control loop and
 // telemetry read.
 class ObstacleState {
 public:
-    // Called only by the lidar module, once per scan. `commanded_mm_s` is the
-    // wheel speed the drive was actually ALLOWED to run, already in mm/s, and
-    // `commanded_direction` is the heading that went with it -- both taken after
-    // the safety gate, never before. Together they act as a floor under the
-    // measured closing speed, so the zone widens the instant speed is asked for,
-    // before two scans exist to measure it.
-    //
-    // Taking them after the gate is what stops the floor from sustaining its own
-    // veto. Fed from the REQUESTED command instead, a robot standing in front of
-    // a wall claimed a closing speed it could not possibly have: autonomy asked
-    // to go forward, the floor widened the zone, the wider zone refused the
-    // command, and because the request never changed the floor stayed up. Any
-    // obstacle between red_base_mm and the widened zone locked the robot in
-    // place permanently, at any speed. After the gate, a refused command reads as
-    // the zero movement it actually produced, the zone falls back to what the
-    // scans measure, and the robot can try again.
-    //
-    // The floor also applies only to the sectors the command drives INTO, from
-    // the one mapping in drive_gate.h. A robot asking to go forward is not
-    // approaching anything behind it, and widening the rear zone on the strength
-    // of a forward command is what would take away its way out.
-    //
-    // The braking-zone policy lives in obstacle_check.h; this method owns the one
-    // piece of state that policy needs: the previous scan, to difference.
+    // Acquisition updates measured closing speeds. forCommand() also includes
+    // requested speed immediately and publishes the same verdict to telemetry.
+    // A blocked command retains its stopping envelope until it is released or
+    // changed: holding full throttle cannot make the robot judder into a wall.
     void update(const LidarDistances& distances, const BrakingZone& zone, float commanded_mm_s,
-                proto::Direction commanded_direction) {
-        const auto now = std::chrono::steady_clock::now();
-
+                proto::Direction commanded_direction,
+                std::chrono::steady_clock::time_point stamp = std::chrono::steady_clock::now(),
+                const LidarDistances* turning = nullptr) {
         SectorSpeeds closing{};  // zero-initialised: "gap steady" until proven otherwise
         const float dt =
-            have_prev_ ? std::chrono::duration<float>(now - prev_time_).count() : 0.0f;
+            have_prev_ ? std::chrono::duration<float>(stamp - prev_time_).count() : 0.0f;
         // A gap in the scan stream (lidar reopened, thread stalled) makes the
         // difference meaningless and would fake a huge speed: drop the running
         // estimate and re-seed from the next pair. The upper bound clears the
@@ -99,14 +80,43 @@ public:
             c = std::max(c, floor);
         }
 
-        const SectorStatuses next = evaluate(distances, zone, closing);
+        // Sector minima jump during rotation even beside a static wall. The
+        // minimum gap around the WHOLE swept circle is invariant under a pure
+        // pivot, and measures real closing without that artificial derivative.
+        const auto& turn_ranges = turning ? *turning : distances;
+        float turn_min = std::numeric_limits<float>::infinity();
+        for (int s = 0; s < proto::SECTOR_COUNT; ++s) {
+            const float d = distanceAt(turn_ranges, s);
+            if (std::isfinite(d)) turn_min = std::min(turn_min, d);
+        }
+        float turn_closing = 0.0f;
+        if (have_prev_ && dt > .005f && dt < 1.5f &&
+            std::isfinite(turn_min) && std::isfinite(previous_turn_min_))
+            turn_closing = std::max(0.0f, (previous_turn_min_ - turn_min) / dt);
+        previous_turn_min_ = turn_min;
+
+
         prev_distances_ = distances;
-        prev_time_ = now;
+        prev_time_ = stamp;
         have_prev_ = true;
 
         std::lock_guard<std::mutex> lock(mutex_);
-        statuses_ = next;
-        updated_at_ = now;
+        const auto driven_demand = sectorsDrivenInto(demand_.direction);
+        for (int s = 0; s < proto::SECTOR_COUNT; ++s)
+            if (driven_demand & sectorBit(s))
+                closing[s] = std::max(closing[s], demand_.speed * zone.max_speed_mm_s);
+        turn_distances_ = turning ? *turning : distances;
+        turn_closing_ = turn_closing;
+        auto verdict_speeds = closing;
+        if (turns(demand_.direction)) verdict_speeds.fill(turn_closing);
+        if (!pivot(demand_.direction))
+            for (int s = 0; s < proto::SECTOR_COUNT; ++s)
+                if (driven_demand & sectorBit(s))
+                    verdict_speeds[s] = std::max(verdict_speeds[s], demand_.speed * zone.max_speed_mm_s);
+        statuses_ = evaluate(turns(demand_.direction) ? turn_distances_ : distances, zone, verdict_speeds);
+        distances_ = distances;
+        closing_ = closing;
+        updated_at_ = stamp;
         have_sample_ = true;
     }
 
@@ -121,7 +131,33 @@ public:
         return statuses_;
     }
 
+    SectorStatuses forCommand(const proto::DriveCommand& command, const BrakingZone& zone,
+                              std::chrono::milliseconds max_age) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        demand_ = command;
+        if (!have_sample_ || std::chrono::steady_clock::now() - updated_at_ > max_age)
+            return unknownStatuses();
+        auto closing = closing_;
+        if (turns(command.direction)) closing.fill(turn_closing_);
+        const auto driven = sectorsDrivenInto(command.direction);
+        for (int s = 0; s < proto::SECTOR_COUNT; ++s)
+            if (!pivot(command.direction) && (driven & sectorBit(s)))
+                closing[s] = std::max(closing[s], command.speed * zone.max_speed_mm_s);
+        statuses_ = evaluate(turns(command.direction) ? turn_distances_ : distances_, zone, closing);
+        return statuses_;
+    }
+
 private:
+    static bool pivot(proto::Direction d) { return d == proto::Direction::LEFT || d == proto::Direction::RIGHT; }
+    proto::DriveCommand demand_{proto::Direction::STOP, 0.0f};
+    static bool turns(proto::Direction d) {
+        return d != proto::Direction::STOP && d != proto::Direction::FORWARD && d != proto::Direction::BACKWARD;
+    }
+    LidarDistances turn_distances_;
+    float previous_turn_min_ = std::numeric_limits<float>::infinity(); // acquisition thread only
+    float turn_closing_ = 0.0f;
+    LidarDistances distances_;
+    SectorSpeeds closing_{};
     // How much of a fresh derivative to trust each scan: lower is smoother but
     // lags a real approach; 0.4 keeps the response within a couple of scans.
     static constexpr float kSpeedSmoothing = 0.4f;
@@ -340,8 +376,32 @@ private:
 };
 
 struct RobotState {
+    std::atomic<uint64_t> measurement_requested{0};
+    std::atomic<uint64_t> measurement_completed{0};
+    std::atomic<uint64_t> measurement_failed{0};
+    std::atomic<float> light_value{proto::UNKNOWN_TELEMETRY_VALUE};
+    std::atomic<int> light_millivolts{-1};
+    std::atomic<int64_t> light_stamp_ns{0};
+    std::atomic<int64_t> measurement_ready_after_ns{0};
+    std::atomic<int64_t> measurement_hold_until_ns{0};
+    std::atomic<int64_t> measurement_deadline_ns{0};
+    void publishLightSample(int raw, int millivolts) {
+        const auto stamp = std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+        light_value.store(static_cast<float>(raw));
+        light_millivolts.store(millivolts);
+        light_stamp_ns.store(stamp);
+        const auto request = measurement_requested.load();
+        const auto deadline = measurement_deadline_ns.load();
+        if (request > measurement_failed.load() && stamp >= measurement_ready_after_ns.load() &&
+            (deadline == 0 || stamp <= deadline)) measurement_completed.store(request);
+    }
     std::atomic<bool> running{true};
     std::atomic<bool> failed{false};
+
+    std::atomic<bool> command_link_up{false};
+    std::atomic<bool> return_available{false};
+    std::atomic<int> video_quality{0}; // 0 normal, 1 reduced, 2 minimum
 
     ObstacleState obstacles;  // lidar -> control loop, telemetry
     ScanState scans;          // lidar -> SLAM
@@ -375,6 +435,7 @@ struct RobotState {
     // these have to be the allowed command rather than the requested one.
     std::atomic<float> drive_speed{0.0f};
     std::atomic<proto::Direction> drive_direction{proto::Direction::STOP};
+    std::atomic<int64_t> last_drive_motion_ns{0}; // command activity, not measured odometry
 
     // Written by the control loop after a successful servo write, read by
     // telemetry: what the camera was actually commanded to, not what was asked.

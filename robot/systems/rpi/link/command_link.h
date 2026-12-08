@@ -12,6 +12,7 @@
 #include <atomic>
 #include <cstdint>
 #include <string>
+#include <functional>
 
 #include "protocol.h"
 #include "systems/rpi/link/socket_utils.h"
@@ -30,7 +31,8 @@ public:
 
     // Reads exactly one frame from the connected controller.
     net::IoResult receive(proto::DesiredState& frame, net::Deadline deadline,
-                          const std::atomic<bool>& running);
+                          const std::atomic<bool>& running,
+                          const std::function<void()>& service = {});
 
     bool connected() const noexcept { return static_cast<bool>(client_); }
     const std::string& peer() const noexcept { return peer_; }

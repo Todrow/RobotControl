@@ -58,7 +58,7 @@ inline float octile(int ax, int ay, int bx, int by) {
 }  // namespace
 
 int CostGrid::inflationCells(float clearance_m) noexcept {
-    return static_cast<int>(clearance_m / OccupancyGrid::kResolution + 0.5f);
+    return static_cast<int>(std::ceil(clearance_m / OccupancyGrid::kResolution - 1e-6f));
 }
 
 float CostGrid::inflationM(float clearance_m) noexcept {

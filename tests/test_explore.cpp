@@ -47,9 +47,9 @@ MapSnapshot roomWithDoorAndSpeck() {
     fill(snapshot.grid, -3.1f, -2.2f, -3.0f, 2.2f, true);  // walls
     fill(snapshot.grid, -3.1f, 2.0f, 3.1f, 2.2f, true);
     fill(snapshot.grid, -3.1f, -2.2f, 3.1f, -2.0f, true);
-    // +x wall with a 0.6 m doorway around y = 0, beyond which nothing is known.
-    fill(snapshot.grid, 3.0f, -2.2f, 3.1f, -0.3f, true);
-    fill(snapshot.grid, 3.0f, 0.3f, 3.1f, 2.2f, true);
+    // +x wall with a 1.0 m doorway around y = 0, beyond which nothing is known.
+    fill(snapshot.grid, 3.0f, -2.2f, 3.1f, -0.5f, true);
+    fill(snapshot.grid, 3.0f, 0.5f, 3.1f, 2.2f, true);
 
     // One lone unknown cell right next to the robot: the artefact that used to
     // capture the planner.
@@ -116,11 +116,11 @@ int main() {
         fill(both.grid, -3.1f, 2.0f, 3.1f, 2.2f, true);
         fill(both.grid, -3.1f, -2.2f, 3.1f, -2.0f, true);
         // Doorway at +x.
-        fill(both.grid, 3.0f, -2.2f, 3.1f, -0.3f, true);
-        fill(both.grid, 3.0f, 0.3f, 3.1f, 2.2f, true);
+        fill(both.grid, 3.0f, -2.2f, 3.1f, -0.5f, true);
+        fill(both.grid, 3.0f, 0.5f, 3.1f, 2.2f, true);
         // Mirror-image doorway at -x, the same size and the same distance.
-        fill(both.grid, -3.1f, -2.2f, -3.0f, -0.3f, true);
-        fill(both.grid, -3.1f, 0.3f, -3.0f, 2.2f, true);
+        fill(both.grid, -3.1f, -2.2f, -3.0f, -0.5f, true);
+        fill(both.grid, -3.1f, 0.5f, -3.0f, 2.2f, true);
 
         Explorer chooser(options, 0.22f);
         chooser.step(both);

@@ -1,21 +1,26 @@
 #pragma once
 
+#include <string>
+#include "control/safety/footprint.h"
 #include "control/safety/obstacle_check.h"
 
 // How the sector distances are produced. `Device` measures with the real lidar
 // (LDROBOT STL-19P on whichever serial port answers); `Simulated` publishes
-// moving fake numbers so the operator's display and the thresholds can be
+// rays from a virtual room so the operator's display and the thresholds can be
 // exercised without hardware; `Disabled` publishes nothing, leaving every
 // sector Unknown.
 enum class LidarSource { Device, Simulated, Disabled };
 
 struct LidarOptions {
+    RobotFootprint footprint;
+    std::string device;  // Empty: discover USB serial ports; otherwise use only this port.
+    float front_offset_deg = 0.0f;
+    bool mirror_angle = false;
     LidarSource source = LidarSource::Device;
     int period_ms = 100;   // How often the module publishes a fresh sample.
-    int max_age_ms = 500;  // Older than this and the sample stops being trusted.
+    int max_age_ms = 250;  // Older than this and the sample stops being trusted.
     // When set, the command listener refuses a drive command that would push the
-    // hull into a sector whose verdict is Red; turning in place and reversing
-    // away stay available. Clear it (--obstacle-no-enforce) for report-only.
+    // hull into a sector whose verdict is Red; turning checks the full swept circle. Clear it (--obstacle-no-enforce) for report-only.
     bool enforce = true;
     // The real device path (readDistances) clamps every sector to this: a reading
     // further out is dropped and a sector with no echo in range reads as exactly
@@ -25,6 +30,7 @@ struct LidarOptions {
     // range and is unaffected.
     int sector_range_mm = 1500;
     // The red/yellow bands are speed-scaled: see BrakingZone in obstacle_check.h.
+    int stop_clearance_mm = 100; // clear air beyond the measured rectangular hull
     BrakingZone zone;
 };
 

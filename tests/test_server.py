@@ -1,0 +1,180 @@
+"""End-to-end TCP tests against the real server with its explicit room simulator.
+
+python tests/test_server.py build-verified/robot.exe
+No motors, serial ports, display, camera or external network are used.
+"""
+import argparse
+import contextlib
+import math
+from pathlib import Path
+import socket
+import struct
+import subprocess
+import tempfile
+import threading
+import time
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def connect(port):
+    deadline = time.monotonic() + 10
+    while True:
+        try:
+            s = socket.create_connection(("127.0.0.1", port), timeout=1)
+            s.settimeout(2)
+            return s
+        except OSError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(.05)
+
+
+def exact(s, size):
+    data = bytearray()
+    while len(data) < size:
+        part = s.recv(size-len(data))
+        if not part:
+            raise RuntimeError("server closed a frame")
+        data.extend(part)
+    return data
+
+
+def read_map(s):
+    kind, size = struct.unpack("<HI", exact(s, 6))
+    assert kind == 1 and 38 <= size <= 600000
+    payload = exact(s, size)
+    x, y, theta, score, resolution, cells, runs, mode, goal, gx, gy, path = struct.unpack_from("<fffffHIBBffH", payload)
+    assert all(map(math.isfinite, (x, y, theta, score)))
+    assert size == 38 + runs * 3 + path * 8
+    assert abs(resolution-.1) < .001 and cells == 400
+    decoded = sum(struct.unpack_from("<BH", payload, 38+i*3)[1] for i in range(runs))
+    assert decoded == cells*cells
+    return x, y, theta, score, mode
+
+
+class Commands:
+    def __init__(self, port):
+        self.socket = connect(port)
+        self.wanted = (0, 0.)
+        self.running = True
+        self.thread = threading.Thread(target=self.run)
+        self.thread.start()
+
+    def run(self):
+        try:
+            while self.running:
+                direction, speed = self.wanted
+                self.socket.sendall(struct.pack("<B3xfff", direction, speed, 0., 0.))
+                time.sleep(.02)
+        except OSError:
+            pass
+
+    def close(self):
+        self.running = False
+        self.thread.join()
+        self.socket.close()
+
+
+def until_map(s, predicate, seconds=15):
+    deadline = time.monotonic()+seconds
+    latest = None
+    while time.monotonic() < deadline:
+        latest = read_map(s)
+        if predicate(latest):
+            return latest
+    raise AssertionError("map condition timed out: %r" % (latest,))
+
+
+def main(executable):
+    with tempfile.TemporaryDirectory(prefix="robot-e2e-") as temp:
+        root = Path(temp)
+        cp, tp, mp = free_port(), free_port(), free_port()
+        with (root/"server.txt").open("wb") as output:
+            process = subprocess.Popen([str(Path(executable).resolve()), "--lidar-source", "sim",
+                "--simulate-light", "--video-source", "none", "--command-port", str(cp),
+                "--telemetry-port", str(tp), "--map-port", str(mp), "--log-dir", str(root/"logs")],
+                stdout=output, stderr=subprocess.STDOUT,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            command = None
+            try:
+                command = Commands(cp)
+                with contextlib.closing(connect(mp)) as maps:
+                    until_map(maps, lambda m: m[3] > .5)
+                    # A read-only/STOP-only session is not a driving session.
+                    # Losing it must never initiate autonomous return motion.
+                    command.close()
+                    command = None
+                    for _ in range(3):
+                        assert read_map(maps)[4] == 0
+                    command = Commands(cp)
+                    command.wanted = (1, .5)
+                    travelled = until_map(maps, lambda m: m[0] > .20)
+                    command.wanted = (0, 0.)
+                    print("Manual commands move the mapped robot: x=%.3f" % travelled[0])
+                    # Unexpected loss, while the map connection stays up.
+                    command.close()
+                    command = None
+                    until_map(maps, lambda m: m[4] == 3)
+                    returned = until_map(maps, lambda m: m[4] == 0 and m[0] < .12, 20)
+                    print("Lost command link returns along recorded route: x=%.3f" % returned[0])
+                    command = Commands(cp)
+                    until_map(maps, lambda m: m[4] == 0)
+                    maps.sendall(struct.pack("<HI", 5, 0))
+                    for _ in range(3):
+                        read_map(maps)
+                    # The existing autonomy request runs the 50 cm inspection.
+                    maps.sendall(struct.pack("<HI", 2, 1)+b"\x01")
+                    until_map(maps, lambda m: m[4] == 1)
+                    farthest = returned[0]
+                    deadline = time.monotonic()+60
+                    while time.monotonic() < deadline:
+                        m = read_map(maps)
+                        farthest = max(farthest, m[0])
+                        if m[4] == 0:
+                            break
+                    else:
+                        raise AssertionError("inspection failed to return: %r" % (m,))
+                    assert farthest-returned[0] > .30, (farthest, returned)
+                    assert math.hypot(m[0]-returned[0], m[1]-returned[1]) < .15, m
+                    print("Inspection drives out, measures, turns and returns: max x=%.3f, end=(%.3f, %.3f)" % (farthest, m[0], m[1]))
+                    # NaN goal must be rejected before float-to-grid conversion.
+                    maps.sendall(struct.pack("<HIff", 3, 8, float("nan"), 0.))
+                    try:
+                        for _ in range(5):
+                            read_map(maps)
+                    except (OSError, RuntimeError):
+                        pass
+                    else:
+                        raise AssertionError("NaN goal connection was not closed")
+                    assert process.poll() is None, "malformed goal crashed the server"
+                time.sleep(.3)
+                data = b"".join(p.read_bytes() for p in (root/"logs").glob("*.log"))
+                assert b"sample mode=" in data and b"measurement id=" in data, data[-1000:]
+                assert b"measurement id=1 " in data and b"measurement id=2 " in data, data[-1000:]
+                startup_log = (root/"server.txt").read_text(encoding="utf-8", errors="replace").split("[cmd] FORWARD", 1)[0]
+                assert "requesting recorded-route return" not in startup_log, startup_log
+                print("Persistent black-box samples and stationary measurement recorded")
+            except Exception:
+                output.flush()
+                print((root/"server.txt").read_text(encoding="utf-8", errors="replace"))
+                raise
+            finally:
+                if command:
+                    command.close()
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("robot")
+    main(parser.parse_args().robot)

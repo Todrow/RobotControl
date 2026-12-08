@@ -38,6 +38,7 @@ constexpr uint16_t MSG_GOAL = 3;
 // no longer matches the building. Starting over is the only repair, so it is a
 // button rather than a restart of the whole robot.
 constexpr uint16_t MSG_RESET = 4;
+constexpr uint16_t MSG_MEASURE = 5; // stationary light measurement at the current sticker
 
 // What the robot is ACTUALLY doing, reported back in every map frame. The
 // operator can cancel autonomy just by touching the stick, and the button on
@@ -45,6 +46,7 @@ constexpr uint16_t MSG_RESET = 4;
 constexpr uint8_t MODE_MANUAL = 0;
 constexpr uint8_t MODE_EXPLORE = 1;
 constexpr uint8_t MODE_GOTO = 2;
+constexpr uint8_t MODE_RETURN = 3;
 
 // Every frame starts with this. `length` counts the payload only.
 #pragma pack(push, 1)

@@ -46,6 +46,7 @@ public:
     // UART, ESP32 has no IMU, or simply no fresh line yet); `yaw_heading_deg` is
     // left untouched in that case.
     bool takeYawHeadingDeg(float& yaw_heading_deg) noexcept;
+    bool takeLightSample(int& raw, int& millivolts) noexcept;
 
 private:
     void closeDevice() noexcept;
@@ -64,4 +65,6 @@ private:
     bool rx_discard_ = false;
     bool yaw_heading_fresh_ = false;
     float yaw_heading_deg_ = 0.0f;
+    bool light_fresh_ = false;
+    int light_raw_ = 0, light_mv_ = 0;
 };

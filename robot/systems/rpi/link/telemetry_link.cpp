@@ -6,6 +6,10 @@
 
 #include "systems/rpi/link/telemetry_link.h"
 #include "systems/rpi/health/system_telemetry.h"
+#include "systems/rpi/link/video_quality.h"
+#ifdef __linux__
+#include <netinet/tcp.h>
+#endif
 
 void runTelemetryLink(const RobotOptions& options, RobotState& state) {
     net::Socket server = net::listenOn(options.telemetry_port);
@@ -36,6 +40,8 @@ void runTelemetryLink(const RobotOptions& options, RobotState& state) {
         std::printf("[tlm] control connected: %s\n", peer.c_str());
 
         auto next = net::Clock::now();
+        VideoQualityPolicy quality;
+        unsigned previous_retransmits = 0;
         while (state.running.load()) {
             proto::Telemetry telemetry = proto::unknownTelemetry();
             const auto system = sensors.sample();
@@ -48,6 +54,7 @@ void runTelemetryLink(const RobotOptions& options, RobotState& state) {
                 std::chrono::milliseconds(options.lidar.max_age_ms));
             std::copy(sectors.begin(), sectors.end(), telemetry.sectors);
 
+            const auto send_started = net::Clock::now();
             const auto sent = net::sendExact(client.get(), &telemetry, sizeof(telemetry),
                 net::Clock::now() + std::chrono::seconds(1), state.running);
             if (sent != net::IoResult::Ok) {
@@ -55,6 +62,21 @@ void runTelemetryLink(const RobotOptions& options, RobotState& state) {
                     std::fprintf(stderr, "[tlm] could not send a complete frame within 1 second\n");
                 break;
             }
+            float delay_ms = std::chrono::duration<float, std::milli>(
+                net::Clock::now()-send_started).count();
+            bool retransmitted = false;
+#ifdef __linux__
+            tcp_info info{};
+            socklen_t size = sizeof(info);
+            if (getsockopt(client.get(), IPPROTO_TCP, TCP_INFO, &info, &size) == 0) {
+                delay_ms = std::max(delay_ms, static_cast<float>(info.tcpi_rtt) / 1000.0f);
+                retransmitted = info.tcpi_total_retrans > previous_retransmits;
+                previous_retransmits = info.tcpi_total_retrans;
+            }
+#else
+            (void)previous_retransmits;
+#endif
+            state.video_quality.store(quality.observe(delay_ms, retransmitted, net::Clock::now()));
             next += std::chrono::milliseconds(proto::TELEMETRY_PERIOD_MS);
             // A slow peer must not cause a burst of old samples when it resumes.
             if (next < net::Clock::now()) next = net::Clock::now();

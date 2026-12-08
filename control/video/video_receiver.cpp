@@ -1,6 +1,7 @@
 #include "video_receiver.h"
 
 #include <QDebug>
+#include <QTimer>
 #include <gst/video/videooverlay.h>
 
 namespace {
@@ -19,7 +20,28 @@ const char* pickSink() {
 
 }  // namespace
 
-VideoReceiver::VideoReceiver(QObject* parent) : QObject(parent) {}
+VideoReceiver::VideoReceiver(QObject* parent) : QObject(parent) {
+    bus_timer_ = new QTimer(this);
+    connect(bus_timer_, &QTimer::timeout, this, [this] {
+        if (!pipeline_) return;
+        GstBus* bus = gst_element_get_bus(pipeline_);
+        while (GstMessage* message = gst_bus_pop_filtered(
+                   bus, static_cast<GstMessageType>(GST_MESSAGE_ERROR | GST_MESSAGE_WARNING))) {
+            GError* error = nullptr;
+            gchar* debug = nullptr;
+            if (GST_MESSAGE_TYPE(message) == GST_MESSAGE_ERROR)
+                gst_message_parse_error(message, &error, &debug);
+            else
+                gst_message_parse_warning(message, &error, &debug);
+            qWarning() << "video:" << (error ? error->message : "unknown error")
+                       << (debug ? debug : "");
+            if (error) g_error_free(error);
+            g_free(debug);
+            gst_message_unref(message);
+        }
+        gst_object_unref(bus);
+    });
+}
 
 VideoReceiver::~VideoReceiver() { stop(); }
 
@@ -51,9 +73,10 @@ bool VideoReceiver::start(quint16 port, WId window) {
 
     GError* err = nullptr;
     pipeline_ = gst_parse_launch(desc.toUtf8().constData(), &err);
-    if (!pipeline_) {
+    if (!pipeline_ || err) {
         qWarning() << "video: pipeline error:" << (err ? err->message : "unknown");
         if (err) g_error_free(err);
+        stop();
         return false;
     }
     if (err) g_error_free(err);
@@ -65,8 +88,9 @@ bool VideoReceiver::start(quint16 port, WId window) {
         // sink default, but the pipeline picks between several sinks, so pin it.
         if (g_object_class_find_property(G_OBJECT_GET_CLASS(sink_), "force-aspect-ratio"))
             g_object_set(sink_, "force-aspect-ratio", TRUE, nullptr);
-        if (GST_IS_VIDEO_OVERLAY(sink_))
+        if (GST_IS_VIDEO_OVERLAY(sink_)) {
             gst_video_overlay_set_window_handle(GST_VIDEO_OVERLAY(sink_), window_);
+        }
     }
 
     GstBus* bus = gst_element_get_bus(pipeline_);
@@ -78,6 +102,7 @@ bool VideoReceiver::start(quint16 port, WId window) {
         stop();
         return false;
     }
+    bus_timer_->start(250);
     return true;
 }
 
@@ -89,6 +114,7 @@ void VideoReceiver::setRenderRect(int width, int height) {
 }
 
 void VideoReceiver::stop() {
+    bus_timer_->stop();
     if (!pipeline_) return;
     gst_element_set_state(pipeline_, GST_STATE_NULL);
     if (sink_) {

@@ -39,6 +39,7 @@ const char* modeCaption(uint8_t mode) {
     switch (mode) {
         case mapproto::MODE_EXPLORE: return "MAP  -  EXPLORING";
         case mapproto::MODE_GOTO: return "MAP  -  DRIVING TO POINT";
+        case mapproto::MODE_RETURN: return "MAP  -  RETURNING TO LINK";
         default: return "MAP  -  click to send the robot there";
     }
 }

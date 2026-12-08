@@ -28,19 +28,29 @@ void printUsage(const char* executable) {
         "  --drive-uart-device P UART device (default /dev/serial0)\n"
         "  --drive-uart-baud N   9600|19200|38400|57600|115200|230400 (default 115200)\n"
         "  --lidar-source SOURCE real | sim | none (default real: the STL-19P lidar)\n"
+        "  --inspection-distance-cm CM  Outbound inspection distance (10..300; default 50)\n"
+        "  --simulate-light      Test measurement, only permitted with simulated lidar\n"
+        "  --lidar-device PATH   Exact port, e.g. /dev/serial/by-id/... or COM5; default discover\n"
+        "  --lidar-front-offset DEG  Sensor clockwise angle of robot front (-359..359)\n"
+        "  --lidar-mirror        Reverse sensor angular direction\n"
+        "  --stop-clearance MM   Minimum hull-to-wall gap, 100..1000 (default 100)\n"
+        "  --obstacle-deceleration MMPS2  Measured minimum braking deceleration (default 600)\n"
         "  --lidar-period MS     Sector publish period, 10..1000 (default 100)\n"
-        "  --lidar-max-age MS    Samples older than this read as Unknown (default 500)\n"
+        "  --lidar-max-age MS    Samples older than this read as Unknown (default 250)\n"
         "  --lidar-sector-range MM  Far clamp on sector distance; must exceed the red zone, 200..12000 (default 1500)\n"
-        "  --obstacle-red MM     Red zone at rest; grows with closing speed, 10..10000 (default 150)\n"
+        "  --obstacle-red MM     Hull clearance at rest; grows with speed, 10..10000 (default 100)\n"
         "  --obstacle-red-max MM Ceiling the speed-scaled red zone never exceeds, 10..10000 (default 700)\n"
         "  --obstacle-yellow-margin MM  Yellow band width above the red zone, 10..10000 (default 80)\n"
-        "  --obstacle-lookahead MS  Seconds of closing motion kept as margin, in ms, 0..5000 (default 200)\n"
+        "  --obstacle-lookahead MS  Seconds of closing motion kept as margin, in ms, 0..5000 (default 400)\n"
         "  --obstacle-max-speed MMPS  Wheel speed at full throttle, for the commanded-speed floor, 50..5000 (default 500)\n"
         "  --obstacle-no-enforce Report Red sectors only; do not block drive commands\n"
         "  --no-slam             Do not build a map; disables exploring\n"
         "  --slam-min-score PCT  Match below this percent is rejected, 5..90 (default 22)\n"
         "  --explore-speed PCT   Autonomous drive speed, 5..100 (default 31)\n"
-        "  --robot-radius CM     Hull half-width, the robot itself, 5..100 (default 10)\n"
+        "  --robot-front-mm MM   Lidar to front hull (default 65)\n"
+        "  --robot-back-mm MM    Lidar to rear hull (default 130)\n"
+        "  --robot-half-width-mm MM  Lidar to either side (default 115)\n"
+        "  --robot-radius CM     Enclosing radius including corners, 5..100 (optional larger planning radius)\n"
         "  --obstacle-margin CM  Clear air kept beyond the hull when routing, 5..100 (default 10)\n"
         "  --servos              Enable Linux hardware PWM camera servos\n"
         "  --servo-pwm-chip PATH  /sys/class/pwm/pwmchipN; default: auto-detect Pi 4 PWM0\n"
@@ -62,13 +72,9 @@ void printUsage(const char* executable) {
         "Signed power: -100..100; LEFT/RIGHT pivot in place. UART: 8N1, no flow control.\n"
         "Camera servos require --servos and pwm-2chan setup.\n"
         "Lidar sectors: forward, forward-right, back-right, back, back-left, forward-left.\n"
-        "Lidar: --lidar-source real finds the STL-19P on the serial ports by itself and\n"
-        "reports 500 mm for anything further away; sim publishes placeholder distances,\n"
-        "none leaves every sector Unknown. A Red sector blocks drive commands heading\n"
-        "into it (STOP substituted) unless --obstacle-no-enforce is given; turning in\n"
-        "place and reversing away are never blocked. The red zone is speed-scaled: it\n"
-        "widens as the gap to an obstacle closes (measured from the lidar and floored by\n"
-        "the commanded speed), so a fast approach trips STOP further out than a crawl.\n"
+        "Lidar: Unknown/stale sectors block motion; pivots check all six sectors.\n"
+        "The stopping envelope includes hull radius, clearance, reaction and braking.\n"
+        "Hull defaults: front 65, rear 130, sides 115 mm from the lidar.\n"
         "Servo pulse limits: 500 <= min < center < max <= 2500 microseconds; 50 Hz.\n"
         "Telemetry: Linux CPU/battery sensors, applied PWM camera setpoint; NaN if unavailable.\n"
         "Camera: rpicam-vid on Raspberry Pi; ksvideosrc on Windows.\n",
@@ -88,8 +94,11 @@ static bool integerOption(const std::string& name, const std::string& value, int
 }
 
 bool parseOptions(int argc, char* argv[], RobotOptions& options) {
+    bool radius_set = false;
     for (int i = 1; i < argc; ++i) {
         const std::string name = argv[i];
+        if (name == "--simulate-light") { options.simulate_light = true; continue; }
+        if (name == "--lidar-mirror") { options.lidar.mirror_angle = true; continue; }
         if (name == "--drive-uart") {
             options.drive_uart.enabled = true;
             continue;
@@ -146,6 +155,26 @@ bool parseOptions(int argc, char* argv[], RobotOptions& options) {
                 std::fprintf(stderr, "--lidar-source must be real, sim or none\n");
                 return false;
             }
+        } else if (name == "--inspection-distance-cm") {
+            if (!integerOption(name, value, 10, 300, number)) return false;
+            options.inspection_distance_m = static_cast<float>(number) / 100.0f;
+        } else if (name == "--lidar-device") {
+            if (value.empty()) return false;
+            options.lidar.device = value;
+        } else if (name == "--lidar-front-offset") {
+            if (!integerOption(name, value, -359, 359, number)) return false;
+            options.lidar.front_offset_deg = static_cast<float>(number);
+        } else if (name == "--robot-front-mm" || name == "--robot-back-mm" || name == "--robot-half-width-mm") {
+            if (!integerOption(name, value, 10, 1000, number)) return false;
+            const float metres = static_cast<float>(number) / 1000.0f;
+            if (name == "--robot-front-mm") options.lidar.footprint.front_m = metres;
+            else if (name == "--robot-back-mm") options.lidar.footprint.back_m = metres;
+            else options.lidar.footprint.half_width_m = metres;
+        } else if (name == "--stop-clearance") {
+            if (!integerOption(name, value, 100, 1000, options.lidar.stop_clearance_mm)) return false;
+        } else if (name == "--obstacle-deceleration") {
+            if (!integerOption(name, value, 50, 10000, number)) return false;
+            options.lidar.zone.deceleration_mm_s2 = static_cast<float>(number);
         } else if (name == "--lidar-period") {
             if (!integerOption(name, value, 10, 1000, options.lidar.period_ms)) return false;
         } else if (name == "--lidar-max-age") {
@@ -185,6 +214,7 @@ bool parseOptions(int argc, char* argv[], RobotOptions& options) {
                 options.autonomy.speed = fraction;
             } else if (name == "--robot-radius") {
                 options.autonomy.robot_radius_m = fraction;
+                radius_set = true;
             } else {
                 options.autonomy.obstacle_margin_m = fraction;
             }
@@ -264,46 +294,32 @@ bool parseOptions(int argc, char* argv[], RobotOptions& options) {
                      "--lidar-sector-range >= --obstacle-red-max + --obstacle-yellow-margin\n");
         return false;
     }
-    // The planner and the safety gate have to agree about how close to a wall
-    // the robot may be, or they deadlock: A* routes through cells the gate then
-    // refuses to drive into, and the robot stands still with a perfectly good
-    // path in front of it. Both numbers are distances from the same point -- the
-    // lidar at the centre of the hull -- so they compare directly.
-    {
-        const float commanded_mm_s = options.autonomy.speed * options.lidar.zone.max_speed_mm_s;
-        const float red_m = thresholdsFor(options.lidar.zone, commanded_mm_s).red_mm / 1000.0f;
-        // The ENFORCED clearance, rounded to whole cells -- comparing the
-        // asked-for one would pass a configuration half a cell short of safe and
-        // deadlock on the robot instead of here.
-        const float kept_m = planner::CostGrid::inflationM(options.autonomy.clearanceM());
-        // Say so when the asked-for clearance does not land on a cell boundary.
-        // It still works, but the configured number and the enforced one differ
-        // by up to half a cell, and silently disagreeing with your own config is
-        // how the deadlock this check exists for gets debugged twice.
-        if (kept_m < options.autonomy.clearanceM() - 0.001f ||
-            kept_m > options.autonomy.clearanceM() + 0.001f) {
-            std::fprintf(stderr,
-                         "note: --robot-radius + --obstacle-margin = %.0f cm is not a whole "
-                         "number of %.0f cm grid cells; the planner will keep %.0f cm.\n",
-                         static_cast<double>(options.autonomy.clearanceM() * 100.0f),
-                         static_cast<double>(OccupancyGrid::kResolution * 100.0f),
-                         static_cast<double>(kept_m * 100.0f));
-        }
-        if (kept_m <= red_m) {
-            std::fprintf(stderr,
-                         "Planner keeps %.0f cm from walls (--robot-radius + --obstacle-margin = "
-                         "%.0f cm, rounded to whole grid cells), which is not "
-                         "above the %.0f cm the obstacle gate stops at when driving at %.0f%%. "
-                         "The planner would route where the gate refuses to drive and the robot "
-                         "would sit still. Raise --obstacle-margin, or lower --obstacle-red / "
-                         "--obstacle-lookahead.\n",
-                         static_cast<double>(kept_m * 100.0f),
-                         static_cast<double>(options.autonomy.clearanceM() * 100.0f),
-                         static_cast<double>(red_m * 100.0f),
-                         static_cast<double>(options.autonomy.speed * 100.0f));
-            return false;
-        }
+    if (options.simulate_light && options.lidar.source != LidarSource::Simulated) return false;
+    if (options.drive_uart.enabled && (options.lidar.source != LidarSource::Device ||
+                                      !options.lidar.enforce)) {
+        std::fprintf(stderr, "Hardware drive requires "
+            "real lidar and enforced obstacle protection.\n");
+        return false;
     }
+    options.autonomy.robot_radius_m = std::max(radius_set ? options.autonomy.robot_radius_m : 0.0f,
+        options.lidar.footprint.radiusM());
+    auto& zone = options.lidar.zone;
+    zone.red_base_mm = std::max(zone.red_base_mm,
+        static_cast<float>(options.lidar.stop_clearance_mm));
+    zone.lookahead_s = std::max(zone.lookahead_s,
+        static_cast<float>(options.lidar.max_age_ms) / 1000.0f + 0.15f);
+    // A clamp may not conceal an insufficient stopping distance at full speed.
+    const float required = zone.red_base_mm + zone.lookahead_s * zone.max_speed_mm_s +
+        zone.max_speed_mm_s * zone.max_speed_mm_s / (2.0f * zone.deceleration_mm_s2);
+    if (zone.red_max_mm < required || !validLidarOptions(options.lidar)) {
+        std::fprintf(stderr, "Braking needs --obstacle-red-max >= %.0f mm and "
+            "--lidar-sector-range >= red-max + yellow-margin.\n", std::ceil(required));
+        return false;
+    }
+    // Route outside the stopping envelope plus one cell for quantisation.
+    const float red_m = thresholdsFor(zone, options.autonomy.speed * zone.max_speed_mm_s).red_mm / 1000.0f;
+    options.autonomy.obstacle_margin_m = std::max(options.autonomy.obstacle_margin_m,
+        red_m + OccupancyGrid::kResolution);
     if (options.servos.pitch.channel == options.servos.yaw.channel) {
         std::fprintf(stderr, "Pitch and yaw must use different PWM channels\n");
         return false;

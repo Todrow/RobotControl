@@ -16,7 +16,7 @@ void requestStop(int) { stopping = 1; }
 // exercises the whole path the robot uses: link -> supervisor -> control ->
 // drive, including the safety gate and the link-loss manoeuvre.
 int main(int argc, char** argv) {
-    if (argc != 3) return 2;
+    if (argc != 3 && argc != 4) return 2;
     std::signal(SIGTERM, requestStop);
     std::signal(SIGINT, requestStop);
     std::setvbuf(stdout, nullptr, _IONBF, 0);
@@ -26,10 +26,29 @@ int main(int argc, char** argv) {
     options.drive_uart.enabled = true;
     options.drive_uart.device = argv[2];
     RobotState state;
+    state.measurement_requested.store(1);
     VideoTarget target("");
     std::thread loop([&] { runControlLoop(options, state, target); });
-    while (state.running.load() && !stopping)
+    auto moving_since = std::chrono::steady_clock::time_point{};
+    const std::string scenario = argc == 4 ? argv[3] : "clear";
+    bool light_reported = false;
+    while (state.running.load() && !stopping) {
+        const auto now = std::chrono::steady_clock::now();
+        if (!light_reported && state.measurement_completed.load() == 1) {
+            std::printf("LIGHT_RECORDED raw=%.0f mv=%d\n", state.light_value.load(), state.light_millivolts.load());
+            light_reported = true;
+        }
+        if (state.drive_direction.load() != proto::Direction::STOP &&
+            moving_since == std::chrono::steady_clock::time_point{}) moving_since = now;
+        const bool moved = moving_since != std::chrono::steady_clock::time_point{};
+        if (scenario != "none" && !(scenario == "stale" && moved)) {
+            const bool obstacle = scenario == "obstacle" && moved &&
+                now-moving_since > std::chrono::milliseconds(100);
+            state.obstacles.update({obstacle ? 50.0f : 2000.0f, 2000, 2000, 2000, 2000, 2000},
+                options.lidar.zone, 0, proto::Direction::STOP);
+        }
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
     state.running.store(false);
     loop.join();
     return state.failed.load() ? 1 : 0;

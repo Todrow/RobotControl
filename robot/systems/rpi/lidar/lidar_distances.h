@@ -1,5 +1,5 @@
 #pragma once
-// Distance from the robot to the nearest obstacle in each sector, in
+// Shortest gap from the measured hull to the nearest obstacle in each sector, in
 // millimetres. This is the lidar module's only output: it measures, it does not
 // decide anything. Thresholds live in obstacle_check.h.
 #include "protocol.h"

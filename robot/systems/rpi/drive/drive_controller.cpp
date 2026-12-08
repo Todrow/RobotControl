@@ -1,4 +1,5 @@
 #include "drive_controller.h"
+#include "systems/esp32/light_telemetry.h"
 
 #include <algorithm>
 #include <cmath>
@@ -311,6 +312,10 @@ void DriveController::pollUart() noexcept {
             if (ch == '\n') {
                 if (!rx_discard_ && rx_length_ > 0) {
                     rx_line_[rx_length_] = '\0';
+                    int raw = 0, mv = 0;
+                    if (parseLightTelemetry(rx_line_, raw, mv)) {
+                        light_raw_ = raw; light_mv_ = mv; light_fresh_ = true;
+                    }
                     float yaw_deg = 0.0f;
                     if (parseYawField(rx_line_, yaw_deg)) {
                         yaw_heading_deg_ = yaw_deg * kImuYawSign;
@@ -344,5 +349,17 @@ bool DriveController::takeYawHeadingDeg(float& yaw_heading_deg) noexcept {
 #else
     (void)yaw_heading_deg;
     return false;
+#endif
+}
+
+bool DriveController::takeLightSample(int& raw, int& millivolts) noexcept {
+#if defined(__linux__)
+    if (!options_.enabled || fd_ < 0) return false;
+    pollUart();
+    if (!light_fresh_) return false;
+    light_fresh_ = false;
+    raw = light_raw_; millivolts = light_mv_; return true;
+#else
+    (void)raw; (void)millivolts; return false;
 #endif
 }

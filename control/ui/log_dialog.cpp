@@ -10,6 +10,10 @@
 #include <QVBoxLayout>
 #include <chrono>
 #include <string>
+#include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QStandardPaths>
 
 #include "../../common/log_protocol.h"
 #include "../net/tcp_connection.h"
@@ -113,6 +117,10 @@ void LogDialog::showResult(bool ok, const QString& text) {
         return;
     }
     text_->setPlainText(text);
+    const QString folder = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + "/sessions";
+    QDir().mkpath(folder);
+    QFile saved(folder + "/robot-log-" + QDateTime::currentDateTimeUtc().toString("yyyyMMdd-HHmmss-zzz") + ".log");
+    if (saved.open(QIODevice::WriteOnly)) saved.write(text.toUtf8());
     text_->verticalScrollBar()->setValue(text_->verticalScrollBar()->maximum());
     status_->setText(QStringLiteral("%1 lines").arg(text.count(QLatin1Char('\n'))));
 }

@@ -6,6 +6,8 @@
 // state.h stores them. Keeping the types here means state.h does not have to
 // depend on the SLAM implementation to hold its output.
 
+#include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <vector>
 
@@ -81,6 +83,8 @@ public:
     // grid; callers must check rather than clamp, or distant readings would pile
     // up as phantom walls along the border.
     static bool toCell(float x, float y, int& cx, int& cy) noexcept {
+        if (!std::isfinite(x) || !std::isfinite(y) || std::fabs(x) > 1000.0f ||
+            std::fabs(y) > 1000.0f) { cx = cy = -1; return false; }
         const int ix = static_cast<int>(x / kResolution + (x >= 0 ? 0.5f : -0.5f)) + centre();
         const int iy = static_cast<int>(y / kResolution + (y >= 0 ? 0.5f : -0.5f)) + centre();
         cx = ix;
@@ -138,4 +142,7 @@ struct MapSnapshot {
     // How well the last scan matched the map, 0..1. Low means SLAM is lost and
     // the pose should not be trusted; the explorer refuses to drive on it.
     float match_score = 0.0f;
+    std::chrono::steady_clock::time_point stamp{}; // last accepted scan
+    bool tracking = false;
+    uint64_t epoch = 0;
 };

@@ -12,13 +12,9 @@
 #include "protocol.h"
 #include "control/safety/obstacle_check.h"
 
-// A sector counts as "dangerous" only when its verdict is Red: an obstacle
-// nearer than the red threshold. Yellow is a warning the operator still drives
-// through. Unknown and Green both allow motion -- an unmeasured sector (lidar
-// disabled, stale, or rejected) must never freeze the robot in place, and
-// Unknown is exactly what every sector reads as when there is no lidar at all.
+// Missing data and Red both forbid motion. STOP is always available.
 inline bool sectorForbidsMotion(proto::SectorStatus status) noexcept {
-    return status == proto::SectorStatus::Red;
+    return status == proto::SectorStatus::Red || status == proto::SectorStatus::Unknown;
 }
 
 inline constexpr unsigned sectorBit(int sector) noexcept {
@@ -32,35 +28,30 @@ inline constexpr unsigned sectorBit(int sector) noexcept {
 // being approached. Two copies of this mapping would be two chances to disagree
 // about which way the robot is pointing.
 //
-// STOP and the two in-place pivots translate the hull into no sector at all --
-// they rotate it or leave it where it is -- so they drive into nothing. That is
-// what lets a robot boxed in on every side still turn away, and what keeps the
-// speed floor from widening the zone behind a robot that is only pivoting.
+// Forward/reverse include both leading corners; pivots check the entire swept hull.
 inline unsigned sectorsDrivenInto(proto::Direction direction) noexcept {
     switch (direction) {
         case proto::Direction::FORWARD:
-            return sectorBit(proto::SECTOR_FORWARD);
+            return sectorBit(proto::SECTOR_FORWARD) | sectorBit(proto::SECTOR_FORWARD_LEFT) |
+                   sectorBit(proto::SECTOR_FORWARD_RIGHT);
         case proto::Direction::BACKWARD:
-            return sectorBit(proto::SECTOR_BACK);
+            return sectorBit(proto::SECTOR_BACK) | sectorBit(proto::SECTOR_BACK_LEFT) |
+                   sectorBit(proto::SECTOR_BACK_RIGHT);
         case proto::Direction::FORWARD_RIGHT:
-            return sectorBit(proto::SECTOR_FORWARD) | sectorBit(proto::SECTOR_FORWARD_RIGHT);
         case proto::Direction::FORWARD_LEFT:
-            return sectorBit(proto::SECTOR_FORWARD) | sectorBit(proto::SECTOR_FORWARD_LEFT);
         case proto::Direction::BACKWARD_RIGHT:
-            return sectorBit(proto::SECTOR_BACK) | sectorBit(proto::SECTOR_BACK_RIGHT);
         case proto::Direction::BACKWARD_LEFT:
-            return sectorBit(proto::SECTOR_BACK) | sectorBit(proto::SECTOR_BACK_LEFT);
-        case proto::Direction::STOP:
         case proto::Direction::LEFT:
         case proto::Direction::RIGHT:
+            return (1u << proto::SECTOR_COUNT) - 1u;
+        case proto::Direction::STOP:
             return 0;
     }
     return 0;
 }
 
-// True when `direction` drives the hull toward a Red sector. A diagonal is
-// blocked when either the straight sector ahead of it or its corner is Red,
-// which falls out of the mask above rather than being restated here.
+// Any rotation, including arcs, checks the whole swept circle: the opposite
+// corner can also move toward a wall while the robot is turning.
 inline bool motionForbidden(proto::Direction direction, const SectorStatuses& sectors) noexcept {
     const unsigned driven = sectorsDrivenInto(direction);
     for (int sector = 0; sector < proto::SECTOR_COUNT; ++sector) {

@@ -24,8 +24,31 @@ net::IoResult CommandLink::waitForClient(net::Deadline deadline, const std::atom
 }
 
 net::IoResult CommandLink::receive(proto::DesiredState& frame, net::Deadline deadline,
-                                   const std::atomic<bool>& running) {
-    return net::recvExact(client_.get(), &frame, sizeof(frame), deadline, running);
+                                   const std::atomic<bool>& running,
+                                   const std::function<void()>& service) {
+    // Keep partial-frame progress across short polls. Restarting recvExact on
+    // each poll would discard bytes and desynchronise the command stream.
+    auto* bytes = reinterpret_cast<char*>(&frame);
+    size_t received = 0;
+    while (received < sizeof(frame) && running.load()) {
+        if (service) service();
+        if (!running.load()) return net::IoResult::Stopped;
+        const auto now = net::Clock::now();
+        if (now >= deadline) return net::IoResult::Timeout;
+        const auto ready = net::waitReady(client_.get(), false,
+            std::min(deadline, now + std::chrono::milliseconds(20)), running);
+        if (ready == net::IoResult::Timeout) continue;
+        if (ready != net::IoResult::Ok) return ready;
+        const auto count = ::recv(client_.get(), bytes + received,
+                                 static_cast<int>(sizeof(frame) - received), 0);
+        if (count == 0) return net::IoResult::Closed;
+        if (count < 0) {
+            if (net::interrupted(net::lastError()) || net::wouldBlock(net::lastError())) continue;
+            return net::IoResult::Error;
+        }
+        received += static_cast<size_t>(count);
+    }
+    return running.load() ? net::IoResult::Ok : net::IoResult::Stopped;
 }
 
 void CommandLink::disconnect() noexcept {

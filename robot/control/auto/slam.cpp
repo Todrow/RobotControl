@@ -87,7 +87,7 @@ float Slam::scoreAt(const LaserScan& scan, const Pose2D& pose, bool coarse) cons
     }
     // Too little overlap to judge. Reporting a confident score off a handful of
     // points would let a chance alignment of five readings move the robot.
-    if (counted < kMinMatchedPoints) return 0.0f;
+    if (counted < kMinMatchedPoints || static_cast<size_t>(counted) * 4 < scan.size()) return 0.0f;
     return static_cast<float>(total) / (static_cast<float>(counted) * kFieldPeak);
 }
 
@@ -117,7 +117,7 @@ Pose2D Slam::searchAround(const LaserScan& scan, const Pose2D& seed, float step_
 // Clear every cell between the robot and a world point. Free space only: this
 // never places a wall, which is what makes it safe for the interpolated beams
 // below.
-void Slam::traceFree(int rx, int ry, float wx, float wy) {
+void Slam::traceFree(int rx, int ry, float wx, float wy, std::vector<uint8_t>& observations) {
     int ex = 0;
     int ey = 0;
     OccupancyGrid::toCell(wx, wy, ex, ey);
@@ -134,7 +134,8 @@ void Slam::traceFree(int rx, int ry, float wx, float wy) {
 
     while ((x != ex || y != ey) && guard-- > 0) {
         if (!OccupancyGrid::inside(x, y)) break;
-        grid_.observe(x, y, OccupancyGrid::kMissDelta);
+        auto& value = observations[static_cast<size_t>(y) * OccupancyGrid::kCells + x];
+        if (value == 0) value = 1;
         const int doubled = 2 * error;
         if (doubled > -delta_y) {
             error -= delta_y;
@@ -172,6 +173,7 @@ void Slam::integrate(const LaserScan& scan, const Pose2D& pose) {
     int ry = 0;
     if (!OccupancyGrid::toCell(pose.x, pose.y, rx, ry)) return;
 
+    std::vector<uint8_t> observations(OccupancyGrid::kCells * OccupancyGrid::kCells, 0);
     const size_t count = scan.points.size();
     std::vector<float> bearing(count);
     std::vector<float> range(count);
@@ -200,10 +202,10 @@ void Slam::integrate(const LaserScan& scan, const Pose2D& pose) {
         int ex = 0;
         int ey = 0;
         const bool endpoint_inside = OccupancyGrid::toCell(wx, wy, ex, ey);
-        traceFree(rx, ry, wx, wy);
+        traceFree(rx, ry, wx, wy, observations);
         // A beam that flew off the map hit nothing: mark the free space it
         // crossed, but never invent a wall at the edge of the grid.
-        if (endpoint_inside) grid_.observe(ex, ey, OccupancyGrid::kHitDelta);
+        if (endpoint_inside) observations[static_cast<size_t>(ey) * OccupancyGrid::kCells + ex] = 2;
     }
 
     for (size_t i = 0; i + 1 < count; ++i) {
@@ -211,6 +213,7 @@ void Slam::integrate(const LaserScan& scan, const Pose2D& pose) {
         const size_t b = order[i + 1];
         if (std::fabs(range[a] - range[b]) > kSameSurfaceStepM) continue;
         const float gap = std::fabs(wrapAngle(bearing[b] - bearing[a]));
+        if (gap > 3.0f * kPi / 180.0f) continue; // never bridge an unobserved wedge
         const float arc = gap * std::max(range[a], range[b]);
         const int extra = std::min(kMaxInterpolatedBeams,
                                    static_cast<int>(arc / (OccupancyGrid::kResolution * 0.8f)));
@@ -225,9 +228,14 @@ void Slam::integrate(const LaserScan& scan, const Pose2D& pose) {
             float wx = 0.0f;
             float wy = 0.0f;
             toWorld(px * shrink, py * shrink, wx, wy);
-            traceFree(rx, ry, wx, wy);
+            traceFree(rx, ry, wx, wy, observations);
         }
     }
+    for (int y = 0; y < OccupancyGrid::kCells; ++y)
+        for (int x = 0; x < OccupancyGrid::kCells; ++x) {
+            const auto v = observations[static_cast<size_t>(y) * OccupancyGrid::kCells + x];
+            if (v) grid_.observe(x, y, v == 2 ? OccupancyGrid::kHitDelta : OccupancyGrid::kMissDelta);
+        }
 }
 
 void Slam::rebuildFields() {
@@ -291,8 +299,13 @@ void Slam::rebuildFields() {
     }
 }
 
-bool Slam::update(const LaserScan& scan, std::optional<float> yaw_heading_deg) {
+bool Slam::update(const LaserScan& scan, std::optional<float> yaw_heading_deg, bool stationary) {
+    if (yaw_heading_deg && !std::isfinite(*yaw_heading_deg)) yaw_heading_deg.reset();
+    score_ = 0.0f;
     if (static_cast<int>(scan.points.size()) < options_.min_points) return false;
+    for (const auto& p : scan.points)
+        if (!std::isfinite(p.x) || !std::isfinite(p.y) ||
+            std::hypot(p.x, p.y) < 0.03f || std::hypot(p.x, p.y) > 12.01f) return false;
 
     if (!started_) {
         // The first revolution defines the map frame. There is nothing to match
@@ -313,6 +326,19 @@ bool Slam::update(const LaserScan& scan, std::optional<float> yaw_heading_deg) {
     // better guess, not a smaller window; searchAround below still covers the
     // full options_.search_radius_deg around it, for whenever the gyro is
     // wrong (or, mid-session, has just come back after being absent).
+    if (stationary) {
+        // No commanded motion for longer than the stopping/scan settling time.
+        // Wobbling optics and moving people must not move the robot on its map.
+        // This is a command prior, not an encoder measurement: reset the map
+        // after carrying the chassis by hand.
+        score_ = scoreAt(scan, pose_, false);
+        if (score_ < options_.min_score) return false;
+        have_heading_ = yaw_heading_deg.has_value();
+        if (have_heading_) last_heading_deg_ = *yaw_heading_deg;
+        integrate(scan, pose_);
+        rebuildFields();
+        return true;
+    }
     Pose2D seed = pose_;
     if (have_heading_ && yaw_heading_deg.has_value()) {
         const float delta_deg = *yaw_heading_deg - last_heading_deg_;
@@ -348,6 +374,7 @@ bool Slam::update(const LaserScan& scan, std::optional<float> yaw_heading_deg) {
     }
 
     pose_ = best;
+    have_heading_ = yaw_heading_deg.has_value();
     if (yaw_heading_deg.has_value()) {
         have_heading_ = true;
         last_heading_deg_ = *yaw_heading_deg;
@@ -395,16 +422,20 @@ void runSlam(const RobotOptions& options, RobotState& state) {
     LaserScan scan;
     auto last_stamp = std::chrono::steady_clock::time_point{};
     int rejected_in_a_row = 0;
+    uint64_t epoch = 0;
+    auto accepted_stamp = std::chrono::steady_clock::time_point{};
 
     while (state.running.load()) {
         if (state.slam_reset_requested.exchange(false)) {
+            ++epoch;
             slam.reset();
             state.map.clear();
             // Drop the scan the previous map was waiting on as well. Its stamp
             // is still in the future relative to nothing, and re-matching it
             // would seed the new map from a revolution taken before the operator
             // asked for a clean start.
-            last_stamp = std::chrono::steady_clock::time_point{};
+            last_stamp = std::chrono::steady_clock::now();
+            accepted_stamp = {};
             rejected_in_a_row = 0;
             std::printf("[slam] reset: map cleared, robot is the new origin\n");
         }
@@ -417,7 +448,13 @@ void runSlam(const RobotOptions& options, RobotState& state) {
         }
         last_stamp = scan.stamp;
 
-        if (slam.update(scan, state.imu.yawHeadingDeg(kImuMaxAge))) {
+        const auto scan_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+            scan.stamp.time_since_epoch()).count();
+        const bool stationary = scan_ns > state.last_drive_motion_ns.load() + 400000000LL;
+        const bool tracking = net::Clock::now() - scan.stamp <= std::chrono::milliseconds(500) &&
+            slam.update(scan, state.imu.yawHeadingDeg(kImuMaxAge), stationary);
+        if (tracking) {
+            accepted_stamp = scan.stamp;
             rejected_in_a_row = 0;
         } else if (slam.started() && ++rejected_in_a_row % 20 == 1) {
             std::fprintf(stderr, "[slam] scan rejected, match %.2f; pose held\n",
@@ -430,7 +467,10 @@ void runSlam(const RobotOptions& options, RobotState& state) {
         auto snapshot = std::make_shared<MapSnapshot>();
         snapshot->pose = slam.pose();
         snapshot->grid = slam.grid();
-        snapshot->match_score = slam.matchScore();
+        snapshot->match_score = tracking ? slam.matchScore() : 0.0f;
+        snapshot->tracking = tracking;
+        snapshot->epoch = epoch;
+        snapshot->stamp = accepted_stamp;
         state.map.publish(std::move(snapshot));
     }
 }

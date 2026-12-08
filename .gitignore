@@ -1,1 +1,10 @@
 ref/
+/build*/
+/.venv*/
+/.pio-core/
+/.tool-cache/
+/.codex_*.py
+/simulation-logs/
+**/.pio/
+**/__pycache__/
+/.deployment/

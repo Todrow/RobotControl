@@ -49,9 +49,8 @@ public:
     void start(const QString& host, uint16_t port);
     void stop();
 
-    // Ask the robot to start or stop exploring. Queued and sent by the worker
-    // thread; a request made while disconnected is sent on reconnect, so the
-    // button always means what it says.
+    // Start one inspection or cancel autonomy. Starts are never replayed after
+    // a connection loss; cancellation may be retried safely.
     void requestExplore(bool enabled);
 
     // Ask the robot to drive to one point on the map, in map-frame metres.
@@ -68,6 +67,7 @@ public:
     // the operator did at a moment, looking at a map that is gone by the time
     // the link comes back. Re-firing it would wipe whatever was mapped since.
     void requestResetSlam();
+    void requestMeasurement();
 
 signals:
     void mapReceived(MapFrame map);
@@ -83,6 +83,7 @@ private:
     bool sendMode();
     bool sendGoal();
     bool sendReset();
+    bool sendMeasurement();
 
     TcpConnection conn_;
 
@@ -93,6 +94,7 @@ private:
     bool mode_pending_ = false;
     bool goal_pending_ = false;
     bool reset_pending_ = false;
+    bool measurement_pending_ = false;
     float goal_x_ = 0.0f;
     float goal_y_ = 0.0f;
 

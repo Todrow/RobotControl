@@ -96,7 +96,7 @@ if(NOT WIN32)
     target_compile_options(ldlidar_sdk PRIVATE -include linux/types.h)
     target_compile_options(robot PRIVATE -include linux/types.h)
 endif()
-target_include_directories(ldlidar_sdk PUBLIC "${LDLIDAR_SDK_DIR}/include")
+target_include_directories(ldlidar_sdk SYSTEM PUBLIC "${LDLIDAR_SDK_DIR}/include")
 target_link_libraries(ldlidar_sdk PUBLIC Threads::Threads)
 
 target_link_libraries(robot PRIVATE ldlidar_sdk)

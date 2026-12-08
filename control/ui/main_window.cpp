@@ -13,6 +13,11 @@
 #include <QTimer>
 #include <QVBoxLayout>
 #include <algorithm>
+#include <QDateTime>
+#include <QDir>
+#include <QStandardPaths>
+#include <QTextStream>
+#include <QShortcut>
 
 #include "hud_overlay.h"
 #include "log_dialog.h"
@@ -101,6 +106,12 @@ MainWindow::MainWindow(QWidget* parent)
     tick_timer_->start(250);
 
     resize(1280, 720);
+    auto* measure = new QShortcut(QKeySequence(QStringLiteral("Ctrl+M")), this);
+    connect(measure, &QShortcut::activated, this, [this] {
+        input_.releaseKeys();
+        map_client_.requestExplore(false);
+        map_client_.requestMeasurement();
+    });
 }
 
 MainWindow::~MainWindow() {
@@ -114,7 +125,7 @@ void MainWindow::buildConnectBar() {
     bar_->setAttribute(Qt::WA_NativeWindow);
     bar_->setStyleSheet(QString::fromLatin1(kPanelStyle));
 
-    host_edit_ = new QLineEdit(QStringLiteral("127.0.0.1"), bar_);
+    host_edit_ = new QLineEdit(qEnvironmentVariable("ROBOT_HOST", QStringLiteral("127.0.0.1")), bar_);
     host_edit_->setFixedWidth(110);
 
     const auto makePort = [this](int value) {
@@ -384,6 +395,21 @@ void MainWindow::onConnectClicked() {
 }
 
 void MainWindow::onTelemetry(proto::Telemetry telemetry) {
+    if (!telemetry_file_.isOpen()) {
+        const QString folder = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + "/sessions";
+        QDir().mkpath(folder);
+        telemetry_file_.setFileName(folder + "/telemetry-" + QDateTime::currentDateTimeUtc().toString("yyyyMMdd-HHmmss-zzz") + ".csv");
+        if (telemetry_file_.open(QIODevice::WriteOnly | QIODevice::Text))
+            telemetry_file_.write("utc,cpu_temp,battery,front,front_right,back_right,back,back_left,front_left,pitch,yaw\n");
+    }
+    if (telemetry_file_.isOpen()) {
+        QTextStream row(&telemetry_file_);
+        row << QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs) << ',' << telemetry.cpu_temp << ',' << telemetry.battery_level;
+        for (auto sector : telemetry.sectors) row << ',' << static_cast<int>(sector);
+        row << ',' << telemetry.camera.pitch << ',' << telemetry.camera.yaw << '\n';
+        row.flush();
+        telemetry_file_.flush();
+    }
     last_telemetry_ = uptime_.elapsed();
     arrivals_.push_back(last_telemetry_);
     if (arrivals_.size() > 2 * static_cast<size_t>(kQualityWindowMs / proto::TELEMETRY_PERIOD_MS))
@@ -404,6 +430,7 @@ void MainWindow::onTelemetryStatus(bool connected) {
     telemetry_up_ = connected;
     hud_->setLinkStatus(command_up_, telemetry_up_);
     if (!connected) {
+        telemetry_file_.close();
         last_telemetry_ = -1;
         arrivals_.clear();
         hud_->clearTelemetry();

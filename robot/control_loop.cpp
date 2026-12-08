@@ -10,7 +10,6 @@
 #include "control/manual/teleop.h"
 #include "control/safety/drive_gate.h"
 #include "supervisor/intents.h"
-#include "supervisor/recovery.h"
 #include "systems/rpi/drive/drive_controller.h"
 #include "systems/rpi/link/command_link.h"
 #include "systems/rpi/servos/servo_controller.h"
@@ -40,10 +39,14 @@ constexpr auto kAutonomyMaxAge = std::chrono::milliseconds(400);
 // cutoff telemetry uses, so a sector going Red (or its sample ageing out) takes
 // effect within one pass.
 proto::DriveCommand gated(const proto::DriveCommand& command, const RobotOptions& options,
-                          const RobotState& state) {
+                          RobotState& state) {
+    const auto now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        net::Clock::now().time_since_epoch()).count();
+    if (now_ns < state.measurement_hold_until_ns.load()) return {proto::Direction::STOP, 0};
     if (!options.lidar.enforce) return command;
     const SectorStatuses sectors =
-        state.obstacles.statuses(std::chrono::milliseconds(options.lidar.max_age_ms));
+        state.obstacles.forCommand(command, options.lidar.zone,
+                                   std::chrono::milliseconds(options.lidar.max_age_ms));
     return gateDriveCommand(command, sectors);
 }
 
@@ -53,6 +56,10 @@ proto::DriveCommand gated(const proto::DriveCommand& command, const RobotOptions
 void publishImu(DriveController& drive, RobotState& state) {
     float yaw_heading_deg = 0.0f;
     if (drive.takeYawHeadingDeg(yaw_heading_deg)) state.imu.publish(yaw_heading_deg);
+    int raw = 0, mv = 0;
+    if (drive.takeLightSample(raw, mv)) {
+        state.publishLightSample(raw, mv);
+    }
 }
 
 // Record what the drive was actually allowed to run. The lidar thread reads this
@@ -60,48 +67,18 @@ void publishImu(DriveController& drive, RobotState& state) {
 // from what was merely requested keeps claiming closing motion that the gate is
 // preventing, which is how a robot ends up permanently forbidden to move.
 void recordAllowed(RobotState& state, const proto::DriveCommand& allowed) {
+    if (allowed.direction != proto::Direction::STOP && allowed.speed > 0.0f)
+        state.last_drive_motion_ns.store(std::chrono::duration_cast<std::chrono::nanoseconds>(
+            net::Clock::now().time_since_epoch()).count());
     state.drive_speed.store(allowed.direction == proto::Direction::STOP ? 0.0f : allowed.speed);
     state.drive_direction.store(allowed.direction);
-}
-
-// Carry out whatever the link-loss manoeuvre is due for. False means the drive
-// failed and the robot has to come down.
-bool serviceRecovery(DisconnectRecovery& recovery, DriveController& drive,
-                     const RobotOptions& options, RobotState& state) {
-    switch (recovery.due(net::Clock::now())) {
-        case RecoveryAction::Wait:
-            return true;
-        case RecoveryAction::Stop: {
-            recordAllowed(state, {proto::Direction::STOP, 0.0f});
-            const bool okay = drive.stop();
-            publishImu(drive, state);
-            recovery.finish();
-            std::printf("[cmd] disconnect recovery: STOP; waiting for reconnect\n");
-            return okay;
-        }
-        case RecoveryAction::Reverse: {
-            const bool starting = !recovery.reversing();
-            const proto::DriveCommand reverse = recovery.reverseCommand();
-            // Still gated: never back the robot into a Red sector behind it.
-            const proto::DriveCommand allowed = gated(reverse, options, state);
-            recordAllowed(state, allowed);
-            const bool okay = drive.apply(allowed);
-            publishImu(drive, state);
-            recovery.reverseWritten(net::Clock::now());
-            if (starting)
-                std::printf("[cmd] disconnect recovery: BACKWARD %.0f%% for %lld ms\n",
-                            DisconnectRecovery::kReverseSpeed * 100.0f,
-                            static_cast<long long>(DisconnectRecovery::kReverseDuration.count()));
-            return okay;
-        }
-    }
-    return true;
 }
 
 const char* modeName(ControlMode mode) noexcept {
     switch (mode) {
         case ControlMode::Explore: return "EXPLORE";
         case ControlMode::Goto: return "GOTO";
+        case ControlMode::Return: return "RETURN";
         case ControlMode::Manual: break;
     }
     return "MANUAL";
@@ -148,7 +125,6 @@ void runControlLoop(const RobotOptions& options, RobotState& state, VideoTarget&
         return;
     }
 
-    DisconnectRecovery recovery;
     Teleop teleop;
 
     while (state.running.load()) {
@@ -159,7 +135,6 @@ void runControlLoop(const RobotOptions& options, RobotState& state, VideoTarget&
         // robot has to do on its own. Reconnecting has to stay possible
         // throughout the link-loss manoeuvre and throughout autonomous driving.
         auto accept_deadline = net::Clock::now() + (autonomous ? kAutonomousPoll : kAcceptPoll);
-        if (recovery.active()) accept_deadline = std::min(accept_deadline, recovery.nextActionAt());
         const auto accepted = link.waitForClient(accept_deadline, state.running);
 
         if (accepted == net::IoResult::Timeout) {
@@ -176,9 +151,6 @@ void runControlLoop(const RobotOptions& options, RobotState& state, VideoTarget&
                     break;
                 }
                 publishImu(drive, state);
-            } else if (!serviceRecovery(recovery, drive, options, state)) {
-                state.abort();
-                break;
             }
             continue;
         }
@@ -189,27 +161,34 @@ void runControlLoop(const RobotOptions& options, RobotState& state, VideoTarget&
             break;
         }
 
-        // A new TCP connection cancels the old manoeuvre immediately, even
-        // before its first command: never keep reversing while a receive waits.
-        if (recovery.active()) {
-            const bool stopped = !recovery.reversing() || drive.stop();
-            recovery.cancel();
-            if (!stopped) {
-                state.abort();
-                break;
-            }
-            std::printf("[cmd] disconnect recovery cancelled by reconnect\n");
-        }
         video_target.setPeer(link.peer());
         std::printf("[cmd] control connected: %s\n", link.peer().c_str());
 
         teleop.reset();
         bool connection_lost = false;
         bool gate_blocking = false;
+        bool manual_motion = false;
+        proto::DriveCommand last_manual{proto::Direction::STOP, 0.0f};
+        auto last_service = net::Clock::now();
+        const auto service_safety = [&] {
+            const auto now = net::Clock::now();
+            if (now - last_service < kAutonomousPoll) return;
+            last_service = now;
+            const auto before = state.mode.load();
+            applyModeRequest(state);
+            if (before != state.mode.load()) last_manual = {proto::Direction::STOP, 0.0f};
+            const auto requested = state.mode.load() == ControlMode::Manual ? last_manual :
+                state.autonomy.command(kAutonomyMaxAge);
+            const auto allowed = gated(requested, options, state);
+            recordAllowed(state, allowed);
+            if (!drive.apply(allowed)) state.abort();
+            publishImu(drive, state);
+        };
         while (state.running.load()) {
             proto::DesiredState frame{};
             const auto received =
-                link.receive(frame, net::Clock::now() + kReceiveTimeout, state.running);
+                link.receive(frame, net::Clock::now() + kReceiveTimeout, state.running,
+                             service_safety);
             if (received != net::IoResult::Ok) {
                 connection_lost = received == net::IoResult::Timeout ||
                                   received == net::IoResult::Closed ||
@@ -223,7 +202,17 @@ void runControlLoop(const RobotOptions& options, RobotState& state, VideoTarget&
                 std::fprintf(stderr, "[cmd] invalid command; closing connection\n");
                 break;
             }
+            state.command_link_up.store(true);
+            // A complete valid command proves the link is back. Return stops
+            // immediately even if the operator is sending neutral commands.
+            if (state.mode.load() == ControlMode::Return ||
+                state.mode_requested.load() == ControlMode::Return) {
+                state.mode_requested.store(ControlMode::Manual);
+                state.mode.store(ControlMode::Manual);
+                state.autonomy.clear();
+            }
             const OperatorIntent intent = intentFrom(frame);
+            last_manual = teleop.drive(intent);
             operatorTookOver(intent, state);
             applyModeRequest(state);
             const bool driving_itself = state.mode.load() != ControlMode::Manual;
@@ -240,21 +229,14 @@ void runControlLoop(const RobotOptions& options, RobotState& state, VideoTarget&
             const proto::DriveCommand requested =
                 driving_itself ? state.autonomy.command(kAutonomyMaxAge) : teleop.drive(intent);
             const proto::DriveCommand allowed = gated(requested, options, state);
-            // The floor tracks what the gate ALLOWED, not what was asked for.
-            // Tracking the request was meant to stop the verdict flickering at
-            // the boundary, but it also meant a refused command kept the zone
-            // wide on the strength of motion that was never happening -- so
-            // holding the stick into an obstacle, or an explorer that keeps
-            // asking, could never be released. Approaching a wall now judders
-            // instead, which is honest and which the stop-and-scan pacing
-            // already makes invisible.
+            // Record the actual actuator setpoint separately from the safety demand.
             recordAllowed(state, allowed);
             const bool blocked_now = allowed.direction != requested.direction;
             if (blocked_now != gate_blocking) {
                 gate_blocking = blocked_now;
                 if (blocked_now)
                     std::fprintf(stderr,
-                                 "[cmd] obstacle gate: %s refused, Red sector ahead; STOP\n",
+                                 "[cmd] obstacle gate: %s refused, obstacle or unknown sector; STOP\n",
                                  directionName(requested.direction));
                 else
                     std::printf("[cmd] obstacle gate: path clear; operator control resumed\n");
@@ -264,6 +246,8 @@ void runControlLoop(const RobotOptions& options, RobotState& state, VideoTarget&
                 state.abort();
                 break;
             }
+            if (!driving_itself && allowed.direction != proto::Direction::STOP && allowed.speed > 0.0f)
+                manual_motion = true;
             publishImu(drive, state);
             if (teleop.accept(intent) && !driving_itself) {
                 const WheelPower wheels = driveWheelPower(requested);
@@ -273,39 +257,27 @@ void runControlLoop(const RobotOptions& options, RobotState& state, VideoTarget&
             }
         }
 
-        // The operator is gone. Release the camera either way, but only stop the
-        // wheels if the operator was the one driving them: in autonomy the robot
-        // is meant to carry on without a controller, and stopping here would
-        // fight the explorer for the UART.
+        state.command_link_up.store(false);
         state.clearAppliedCamera();
-        const bool still_autonomous = state.mode.load() != ControlMode::Manual;
-        // Driving to a point counts as driving itself, exactly like exploring:
-        // the robot keeps going without a controller, so the zone floor has to
-        // keep tracking the command it is actually running.
-        if (!still_autonomous) recordAllowed(state, {proto::Direction::STOP, 0.0f});
-        const bool drive_stopped = still_autonomous || drive.stop();
-        const auto stopped_at = net::Clock::now();
+        recordAllowed(state, {proto::Direction::STOP, 0.0f});
+        gated({proto::Direction::STOP, 0.0f}, options, state);
+        const bool drive_stopped = drive.stop();
         video_target.clearPeer();
-        const bool servos_released = servos.release();
-        if (!drive_stopped || !servos_released) state.abort();
-        std::printf("[cmd] control disconnected: %s%s\n", link.peer().c_str(),
-                    still_autonomous ? " (still driving itself)" : "");
-
-        // Arm only once after a real driving session, and never in autonomy --
-        // the manoeuvre would back the robot into whatever the explorer was
-        // steering around. Startup, invalid input, silent reconnects, device
-        // failures and shutdown stay stop-only.
-        if (!still_autonomous && options.drive_uart.enabled && connection_lost &&
-            teleop.everCommanded() && state.running.load()) {
-            recovery.arm(stopped_at);
-            std::printf("[cmd] disconnect recovery: STOP; waiting %lld ms before reverse\n",
-                        static_cast<long long>(DisconnectRecovery::kPause.count()));
+        if (!drive_stopped || !servos.release()) state.abort();
+        // Manual driving and a one-off goal return on unexpected link loss.
+        // Explore is an explicitly authorised offline mission (bounded above).
+        if (connection_lost && state.mode.load() != ControlMode::Explore &&
+            (manual_motion || state.mode.load() == ControlMode::Goto) &&
+            state.return_available.load() && state.running.load()) {
+            state.mode_requested.store(ControlMode::Return);
+            state.autonomy.clear();
+            std::printf("[cmd] link lost; stopped, requesting recorded-route return\n");
         }
+        std::printf("[cmd] control disconnected: %s\n", link.peer().c_str());
         link.disconnect();
     }
 
-    // Also release outputs if shutdown or an accept/UART error interrupts the
-    // reverse pulse. This one is unconditional: the robot is coming down.
+    // Shutdown and I/O errors always release both outputs.
     state.clearAppliedCamera();
     recordAllowed(state, {proto::Direction::STOP, 0.0f});
     const bool drive_stopped = drive.stop();

@@ -4,7 +4,8 @@
 #include <cstdio>
 #include <utility>
 
-#include "control/auto/explore.h"
+#include "control/auto/inspection.h"
+#include "control/auto/return_route.h"
 #include "control/auto/goto_point.h"
 #include "control/auto/stop_and_scan.h"
 #include "systems/rpi/link/socket_utils.h"
@@ -36,7 +37,9 @@ void publishPlan(RobotState& state, const Driver& driver) {
 }  // namespace
 
 void runAutonomy(const RobotOptions& options, RobotState& state) {
-    Explorer explorer(options.autonomy, options.slam.min_score);
+    Inspection inspection;
+    bool inspection_started = false;
+    uint64_t measurement = 0;
     GotoPoint driver(options.autonomy, options.slam.min_score);
     // The no-odometry crutch: short bursts of motion with a pause between them,
     // so the scans SLAM matches against were taken while the robot was still.
@@ -45,24 +48,40 @@ void runAutonomy(const RobotOptions& options, RobotState& state) {
     // its three uses below to get continuous driving back.
     StopAndScan pacer;
 
+    ReturnRoute return_route;
+    uint64_t route_epoch = 0;
     ControlMode previous = ControlMode::Manual;
-    bool announced_finish = false;
 
     while (state.running.load()) {
         const ControlMode mode = state.mode.load();
+        const bool linked = state.command_link_up.load();
+        const auto latest = state.map.snapshot();
+        if (latest && latest->epoch != route_epoch) {
+            return_route.clear();
+            route_epoch = latest->epoch;
+        }
+        if (mode != ControlMode::Return && latest && latest->tracking &&
+            net::Clock::now() - latest->stamp < std::chrono::milliseconds(500)) {
+            // Keep the route through an intentionally offline exploration too.
+            // No route is seeded before a command connection has ever existed.
+            if (linked || return_route.available()) return_route.observe(latest->pose);
+        }
+        state.return_available.store(return_route.available());
 
         if (mode != previous) {
             // Every mode change starts from a clean plan. Resuming a route built
             // before the operator took the stick would drive the robot from
             // wherever they left it back along a path that made sense somewhere
             // else.
-            explorer.reset();
+            if (mode == ControlMode::Return) return_route.start();
+            if (previous == ControlMode::Return && mode != ControlMode::Return) return_route.clear();
+            inspection_started = false;
+            measurement = 0;
             driver.reset();
             pacer.reset();
             state.autonomy.clear();
             state.plan.clear();
-            announced_finish = false;
-            if (mode == ControlMode::Explore) std::printf("[explore] started\n");
+            if (mode == ControlMode::Explore) std::printf("[inspection] started\n");
             previous = mode;
         }
 
@@ -77,13 +96,31 @@ void runAutonomy(const RobotOptions& options, RobotState& state) {
         }
 
         const auto snapshot = state.map.snapshot();
-        if (!snapshot) {
-            // No map yet: SLAM has not seen its first scan.
+        if (!snapshot || !snapshot->tracking ||
+            !std::isfinite(snapshot->match_score) ||
+            snapshot->match_score < options.slam.min_score ||
+            net::Clock::now() - snapshot->stamp > std::chrono::milliseconds(500)) {
+            // No recent accepted localisation: hold still until SLAM recovers.
+            pacer.reset();
+            state.plan.clear();
             state.autonomy.publish(stop());
             net::sleepUntil(net::Clock::now() + kCycle, state.running);
             continue;
         }
 
+        if (mode == ControlMode::Return) {
+            state.autonomy.publish(pacer.gate(net::Clock::now(),
+                return_route.step(snapshot->pose, options.autonomy.speed), snapshot));
+            state.plan.publish({!return_route.finished(), return_route.goal(), return_route.path()});
+            if (return_route.finished()) {
+                state.autonomy.publish(stop());
+                state.plan.clear();
+                releaseToOperator(state);
+                std::printf("[return] route exhausted; stopped, waiting for command link\n");
+            }
+            net::sleepUntil(net::Clock::now() + kCycle, state.running);
+            continue;
+        }
         if (mode == ControlMode::Goto) {
             // A second tap means "not there, here": it replaces the target
             // without going through manual in between.
@@ -115,17 +152,31 @@ void runAutonomy(const RobotOptions& options, RobotState& state) {
             continue;
         }
 
-        // The goal deadline is wall-clock, and most of that clock is now spent
-        // standing still; without this the explorer would abandon goals it was
-        // making perfectly good progress towards.
-        explorer.setPausedTotal(pacer.pausedTotal());
-        state.autonomy.publish(pacer.gate(net::Clock::now(), explorer.step(*snapshot), snapshot));
-        publishPlan(state, explorer);
-        if (explorer.finished() && !announced_finish) {
-            std::printf("[explore] no reachable frontier left; area mapped\n");
-            announced_finish = true;
-        } else if (!explorer.finished()) {
-            announced_finish = false;
+        if (!inspection_started) {
+            inspection.start(snapshot->pose, net::Clock::now(), options.inspection_distance_m);
+            inspection_started = true;
+        }
+        if (inspection.phase() == Inspection::Phase::Measure && measurement == 0) {
+            state.measurement_ready_after_ns.store(0); // inspection already settled for a second
+            state.measurement_deadline_ns.store(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                net::Clock::now().time_since_epoch()).count() + 5000000000LL);
+            measurement = state.measurement_requested.fetch_add(1) + 1;
+            std::printf("[inspection] stationary light measurement requested\n");
+        }
+        const auto statuses = state.obstacles.statuses(std::chrono::milliseconds(options.lidar.max_age_ms));
+        bool obstacle = false;
+        for (const int s : {proto::SECTOR_FORWARD, proto::SECTOR_FORWARD_LEFT, proto::SECTOR_FORWARD_RIGHT})
+            obstacle = obstacle || statuses[s] == proto::SectorStatus::Red;
+        const auto wanted = inspection.step(snapshot->pose, net::Clock::now(), options.autonomy.speed,
+            obstacle, measurement != 0 && state.measurement_completed.load() >= measurement);
+        if (inspection.measurementFailed()) state.measurement_failed.store(measurement);
+        state.autonomy.publish(pacer.gate(net::Clock::now(), wanted, snapshot));
+        state.plan.publish({!inspection.finished(), inspection.origin(), {inspection.origin()}});
+        if (inspection.finished()) {
+            state.autonomy.publish(stop());
+            state.plan.clear();
+            releaseToOperator(state);
+            std::printf("[inspection] returned to launch position\n");
         }
 
         net::sleepUntil(net::Clock::now() + kCycle, state.running);

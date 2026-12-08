@@ -1,60 +1,36 @@
 #!/usr/bin/env bash
-# One-time setup of the USB black box on the Raspberry Pi.
-#
-#   sudo ./setup_blackbox.sh [USER]      # USER defaults to whoever ran sudo
-#
-# Safe to run again: it checks before it changes anything. What it does:
-#   1. finds the stick by UUID (the /dev/sdX name changes between boots);
-#   2. adds one line to /etc/fstab -- with `nofail`, so a missing stick never
-#      stops the Pi from booting -- after backing the file up;
-#   3. mounts it and gives USER the log directory.
+# Mount an existing USB filesystem; never formats or erases a device.
+# Usage: sudo bash setup_blackbox.sh FILESYSTEM_UUID ROBOT_USER
 set -euo pipefail
-
-UUID=96c69de6-d237-48a1-923c-b6eb1adb1d04
+UUID=${1:?Usage: sudo bash setup_blackbox.sh FILESYSTEM_UUID ROBOT_USER}
+OWNER=${2:?Specify the user running robot}
 MOUNT=/mnt/blackbox
-FSTAB_LINE="UUID=$UUID  $MOUNT  ext4  defaults,noatime,nofail  0  2"
-OWNER=${1:-${SUDO_USER:-}}
-
-if [[ $EUID -ne 0 ]]; then
-    echo "run with sudo" >&2
-    exit 1
-fi
-if [[ -z $OWNER || $OWNER == root ]]; then
-    echo "say which user runs the robot: sudo $0 <user>" >&2
-    exit 1
-fi
-
-# 1. The stick itself.
-lsblk -o NAME,SIZE,FSTYPE,LABEL,UUID,MOUNTPOINT
-DEVICE=$(blkid -U "$UUID" || true)
-if [[ -z $DEVICE ]]; then
-    echo "no filesystem with UUID $UUID -- is the stick plugged in?" >&2
-    exit 1
-fi
+[[ $EUID -eq 0 && $OWNER != root ]] || { echo 'Run with sudo and a non-root robot user' >&2; exit 1; }
+[[ $UUID =~ ^[a-zA-Z0-9-]+$ ]] || { echo 'Invalid UUID' >&2; exit 1; }
+id "$OWNER" >/dev/null
+DEVICE=$(blkid -U "$UUID")
 FSTYPE=$(blkid -s TYPE -o value "$DEVICE")
-if [[ $FSTYPE != ext4 ]]; then
-    echo "$DEVICE is $FSTYPE, expected ext4" >&2
-    exit 1
-fi
-echo "black box: $DEVICE ($(blkid -s LABEL -o value "$DEVICE"))"
-
-# 2. fstab.
+UID_NUMBER=$(id -u "$OWNER")
+GID_NUMBER=$(id -g "$OWNER")
+case "$FSTYPE" in
+  ext4) OPTIONS=defaults,noatime,nofail; CHECK=2 ;;
+  vfat|exfat) OPTIONS="defaults,noatime,nofail,uid=$UID_NUMBER,gid=$GID_NUMBER,umask=0077"; CHECK=0 ;;
+  *) echo "Unsupported filesystem $FSTYPE; use an existing ext4, FAT or exFAT stick" >&2; exit 1 ;;
+esac
 mkdir -p "$MOUNT"
-if grep -q "^[^#]*UUID=$UUID" /etc/fstab; then
-    echo "fstab already has the black box"
-else
-    cp /etc/fstab "/etc/fstab.bak.$(date +%Y%m%d%H%M%S)"
-    echo "$FSTAB_LINE" >> /etc/fstab
-    systemctl daemon-reload
-    echo "fstab: added '$FSTAB_LINE'"
+EXISTING=$(findmnt -rn -M "$MOUNT" -o UUID || true)
+[[ -z $EXISTING || $EXISTING == "$UUID" ]] || { echo 'Another filesystem is already mounted there' >&2; exit 1; }
+if ! grep -Eq "^[^#]*UUID=$UUID[[:space:]]+$MOUNT[[:space:]]" /etc/fstab; then
+  if grep -Eq "^[^#]+[[:space:]]+$MOUNT[[:space:]]" /etc/fstab; then
+    echo 'fstab already defines this mount point; resolve the conflicting entry first' >&2; exit 1
+  fi
+  cp -- /etc/fstab "/etc/fstab.bak.$(date +%Y%m%d%H%M%S)"
+  printf 'UUID=%s %s %s %s 0 %s\n' "$UUID" "$MOUNT" "$FSTYPE" "$OPTIONS" "$CHECK" >> /etc/fstab
+  systemctl daemon-reload
 fi
 findmnt --verify --tab-file /etc/fstab
-
-# 3. Mount and hand it over.
 mountpoint -q "$MOUNT" || mount "$MOUNT"
-# Everything except lost+found, which fsck expects to stay root's.
-chown "$OWNER:$OWNER" "$MOUNT"
-find "$MOUNT" -mindepth 1 -maxdepth 1 ! -name lost+found -exec chown -R "$OWNER:$OWNER" {} +
-sudo -u "$OWNER" sh -c "echo ok > '$MOUNT/.write_test' && sync && rm '$MOUNT/.write_test'"
-findmnt "$MOUNT"
-echo "done: $MOUNT is mounted and writable by $OWNER"
+mkdir -p "$MOUNT/RobotControl"
+[[ $FSTYPE != ext4 ]] || chown "$OWNER:$OWNER" "$MOUNT/RobotControl"
+sudo -u "$OWNER" test -w "$MOUNT/RobotControl"
+printf 'USB logging ready: %s/RobotControl\n' "$MOUNT"

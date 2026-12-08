@@ -23,8 +23,8 @@ void check(bool condition, const std::string& what) {
 void testBands() {
     const ObstacleThresholds thresholds{300.0f, 800.0f};
     check(classify(299.0f, thresholds) == proto::SectorStatus::Red, "Below red is Red");
-    check(classify(300.0f, thresholds) == proto::SectorStatus::Yellow,
-          "The red threshold itself is already Yellow");
+    check(classify(300.0f, thresholds) == proto::SectorStatus::Red,
+          "The stopping boundary is inclusive");
     check(classify(799.0f, thresholds) == proto::SectorStatus::Yellow, "Below yellow is Yellow");
     check(classify(800.0f, thresholds) == proto::SectorStatus::Green,
           "The yellow threshold itself is already Green");
@@ -87,8 +87,8 @@ void testBrakingZoneScaling() {
 
     // 1.0 s lookahead * 250 mm/s closing = +250 mm, below the 600 mm ceiling.
     const ObstacleThresholds closing = thresholdsFor(zone, 250.0f);
-    check(std::fabs(closing.red_mm - 450.0f) < 1e-3f, "Red grows by lookahead_s * closing_speed");
-    check(std::fabs(closing.yellow_mm - 500.0f) < 1e-3f, "Yellow tracks the grown red");
+    check(std::fabs(closing.red_mm - (450.0f + 250.0f * 250.0f / 1200.0f)) < 1e-3f, "Red grows by lookahead_s * closing_speed");
+    check(std::fabs(closing.yellow_mm - (500.0f + 250.0f * 250.0f / 1200.0f)) < 1e-3f, "Yellow tracks the grown red");
 
     const ObstacleThresholds clamped = thresholdsFor(zone, 100000.0f);
     check(clamped.red_mm == 600.0f, "Red is clamped at red_max_mm");

@@ -67,28 +67,28 @@ void testDiagonalsBlockedByEitherSector() {
           "FORWARD_RIGHT stops on a Red forward sector");
     check(stopped(proto::Direction::FORWARD_RIGHT, withRed(proto::SECTOR_FORWARD_RIGHT)),
           "FORWARD_RIGHT stops on a Red forward-right corner");
-    check(passesThrough(proto::Direction::FORWARD_RIGHT, withRed(proto::SECTOR_FORWARD_LEFT)),
-          "FORWARD_RIGHT ignores the opposite corner");
+    check(stopped(proto::Direction::FORWARD_RIGHT, withRed(proto::SECTOR_FORWARD_LEFT)),
+          "FORWARD_RIGHT checks the opposite corner swept forward by rotation");
     check(stopped(proto::Direction::BACKWARD_LEFT, withRed(proto::SECTOR_BACK)),
           "BACKWARD_LEFT stops on a Red back sector");
     check(stopped(proto::Direction::BACKWARD_LEFT, withRed(proto::SECTOR_BACK_LEFT)),
           "BACKWARD_LEFT stops on a Red back-left corner");
-    check(passesThrough(proto::Direction::BACKWARD_LEFT, withRed(proto::SECTOR_BACK_RIGHT)),
-          "BACKWARD_LEFT ignores the opposite corner");
+    check(stopped(proto::Direction::BACKWARD_LEFT, withRed(proto::SECTOR_BACK_RIGHT)),
+          "BACKWARD_LEFT checks the entire swept hull");
 }
 
 // Pivots and STOP move the hull into no sector, so a boxed-in robot can escape.
 void testPivotsAndStopAreNeverBlocked() {
     SectorStatuses everywhere;
     everywhere.fill(proto::SectorStatus::Red);
-    check(passesThrough(proto::Direction::LEFT, everywhere), "LEFT pivot is never blocked");
-    check(passesThrough(proto::Direction::RIGHT, everywhere), "RIGHT pivot is never blocked");
+    check(stopped(proto::Direction::LEFT, everywhere), "LEFT checks swept hull");
+    check(stopped(proto::Direction::RIGHT, everywhere), "RIGHT checks swept hull");
     check(passesThrough(proto::Direction::STOP, everywhere), "STOP is never blocked");
 }
 
 // Only Red stops the robot; Yellow, Green and Unknown all keep moving.
 void testOnlyRedBlocks() {
-    for (const auto status : {proto::SectorStatus::Unknown, proto::SectorStatus::Green,
+    for (const auto status : {proto::SectorStatus::Green,
                               proto::SectorStatus::Yellow}) {
         SectorStatuses sectors = allGreen();
         sectors[proto::SECTOR_FORWARD] = status;
@@ -97,6 +97,13 @@ void testOnlyRedBlocks() {
         check(sectorForbidsMotion(status) == false, "only Red forbids motion");
     }
     check(sectorForbidsMotion(proto::SectorStatus::Red), "Red forbids motion");
+    check(sectorForbidsMotion(proto::SectorStatus::Unknown), "Unknown forbids motion");
+    check(stopped(proto::Direction::FORWARD, unknownStatuses()), "missing lidar stops forward");
+    check(stopped(proto::Direction::LEFT, unknownStatuses()), "missing lidar stops pivots");
+    check(stopped(proto::Direction::FORWARD, withRed(proto::SECTOR_FORWARD_LEFT)),
+          "straight forward checks front corners");
+    check(stopped(proto::Direction::BACKWARD, withRed(proto::SECTOR_BACK_RIGHT)),
+          "straight reverse checks rear corners");
 }
 
 }  // namespace

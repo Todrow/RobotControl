@@ -5,6 +5,7 @@
 #include "systems/rpi/camera/camera_stream.h"
 
 #include <chrono>
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -349,10 +350,19 @@ void runCameraStream(const RobotOptions& options, RobotState& state, const Video
         }
         waiting_reported = false;
         bool stream_failed = false;
+        const int quality = state.video_quality.load();
+        RobotOptions stream_options = options;
+        if (quality > 0) {
+            stream_options.bitrate = std::min(options.bitrate, quality == 1 ? 1500000 : 500000);
+            stream_options.width = std::min(options.width, quality == 1 ? 960 : 640);
+            stream_options.height = std::min(options.height, quality == 1 ? 540 : 360);
+            stream_options.framerate = std::min(options.framerate, quality == 1 ? 20 : 10);
+        }
         {
             VideoStream stream;
-            stream_failed = !stream.start(options, host);
-            while (!stream_failed && state.running.load() && target.host() == host)
+            stream_failed = !stream.start(stream_options, host);
+            while (!stream_failed && state.running.load() && target.host() == host &&
+                   state.video_quality.load() == quality)
                 stream_failed = !stream.poll();
         }
         if (!state.running.load()) break;
