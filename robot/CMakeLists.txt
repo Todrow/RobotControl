@@ -37,11 +37,13 @@ add_executable(robot
     systems/rpi/link/command_link.cpp
     systems/rpi/link/telemetry_link.cpp
     systems/rpi/link/map_link.cpp
+    systems/rpi/link/log_link.cpp
     systems/rpi/camera/camera_stream.cpp
     systems/rpi/lidar/lidar_reader.cpp
     systems/rpi/drive/drive_controller.cpp
     systems/rpi/servos/servo_controller.cpp
     systems/rpi/health/system_telemetry.cpp
+    systems/rpi/logging/logger.cpp
 )
 # robot/ on the include path: sources say "systems/rpi/drive/...",
 # "control/safety/..." instead of counting ../ hops, so an include reads as the
