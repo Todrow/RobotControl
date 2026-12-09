@@ -3,7 +3,9 @@
 
 #include <QApplication>
 #include <QCoreApplication>
+#include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QPalette>
 #include <QTextStream>
 #include <gst/gst.h>
@@ -11,6 +13,30 @@
 #include "ui/main_window.h"
 
 namespace {
+
+void configureGstreamerRuntime() {
+#ifdef ROBOT_GSTREAMER_RUNTIME_ROOT
+    // windeployqt moves the GStreamer DLL next to control.exe. Use the SDK
+    // that supplied it so the relocated DLL can still find the video plugins.
+    const QDir runtime(QString::fromUtf8(ROBOT_GSTREAMER_RUNTIME_ROOT));
+    const QString plugins = runtime.filePath(QStringLiteral("lib/gstreamer-1.0"));
+    if (!QDir(plugins).exists()) return;
+
+    const QByteArray bin = QDir::toNativeSeparators(runtime.filePath(QStringLiteral("bin"))).toLocal8Bit();
+    qputenv("PATH", bin + ';' + qgetenv("PATH"));
+    if (!qEnvironmentVariableIsSet("GST_PLUGIN_SYSTEM_PATH_1_0") &&
+        !qEnvironmentVariableIsSet("GST_PLUGIN_SYSTEM_PATH")) {
+        qputenv("GST_PLUGIN_SYSTEM_PATH_1_0", QDir::toNativeSeparators(plugins).toLocal8Bit());
+    }
+
+    const QString scanner =
+        runtime.filePath(QStringLiteral("libexec/gstreamer-1.0/gst-plugin-scanner.exe"));
+    if (!qEnvironmentVariableIsSet("GST_PLUGIN_SCANNER_1_0") &&
+        !qEnvironmentVariableIsSet("GST_PLUGIN_SCANNER") && QFileInfo::exists(scanner)) {
+        qputenv("GST_PLUGIN_SCANNER_1_0", QDir::toNativeSeparators(scanner).toLocal8Bit());
+    }
+#endif
+}
 
 // The app is built without a console, so warnings go next to the executable.
 void logToFile(QtMsgType, const QMessageLogContext&, const QString& message) {
@@ -27,6 +53,7 @@ int main(int argc, char* argv[]) {
     WSADATA wsa{};
     if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return 1;
 
+    configureGstreamerRuntime();
     gst_init(&argc, &argv);
     QApplication app(argc, argv);
     qInstallMessageHandler(logToFile);
