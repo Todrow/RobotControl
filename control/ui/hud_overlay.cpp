@@ -5,7 +5,7 @@
 
 namespace {
 constexpr int kWidth = 232;
-constexpr int kHeight = 128;
+constexpr int kHeight = 170;
 constexpr int kRowHeight = 22;
 
 QColor qualityColor(int percent) {
@@ -44,6 +44,12 @@ void HudOverlay::setLinkStatus(bool command_up, bool telemetry_up) {
 void HudOverlay::setLinkQuality(int percent) {
     if (percent == quality_) return;
     quality_ = percent;
+    update();
+}
+
+void HudOverlay::setCodeStatus(CodeStatus status) {
+    if (status == code_status_) return;
+    code_status_ = status;
     update();
 }
 
@@ -90,6 +96,41 @@ void HudOverlay::paintEvent(QPaintEvent*) {
     };
     dot(62, command_up_, QStringLiteral("Команды"));
     dot(138, telemetry_up_, QStringLiteral("Данные"));
+
+    QString code_text = QStringLiteral("Код —");
+    QString code_detail;
+    QColor code_color(150, 150, 155);
+    switch (code_status_) {
+    case CodeStatus::Current:
+        code_text = QStringLiteral("Код актуален");
+        code_color = QColor(80, 200, 120);
+        break;
+    case CodeStatus::BuildFailed:
+        code_text = QStringLiteral("Код неактуален");
+        code_detail = QStringLiteral("Сборка упала · старая версия");
+        code_color = QColor(230, 110, 110);
+        break;
+    case CodeStatus::FetchFailed:
+        code_text = QStringLiteral("Версия не проверена");
+        code_detail = QStringLiteral("Не удалось получить код из Git");
+        code_color = QColor(220, 180, 70);
+        break;
+    case CodeStatus::Checking:
+        code_text = QStringLiteral("Проверка обновления…");
+        break;
+    case CodeStatus::Disabled:
+        code_text = QStringLiteral("Автообновление выключено");
+        break;
+    case CodeStatus::Unknown:
+        code_text = QStringLiteral("Статус версии недоступен");
+        break;
+    case CodeStatus::Offline:
+        break;
+    }
+    p.setPen(code_color);
+    p.drawText(QRect(12, 100, kWidth - 24, 20), Qt::AlignLeft | Qt::AlignVCenter, code_text);
+    p.setFont(QFont(QStringLiteral("Consolas"), 8));
+    p.drawText(QRect(12, 120, kWidth - 24, 18), Qt::AlignLeft | Qt::AlignVCenter, code_detail);
 
     p.setPen(QColor(110, 110, 115));
     p.setFont(QFont(QStringLiteral("Consolas"), 8));

@@ -29,6 +29,7 @@
 #include <vector>
 
 #include "control/auto/map_types.h"
+#include "tuning.h"
 
 namespace planner {
 
@@ -38,7 +39,7 @@ inline constexpr float kUnreachable = std::numeric_limits<float>::infinity();
 // How far to look around a target that landed inside an obstacle before giving
 // up on it. 12 cells is 1.2 m: enough to step out of an inflated wall, not so
 // far that the goal silently becomes a different place than the one asked for.
-inline constexpr int kDefaultSearchRadius = 12;
+inline constexpr int kDefaultSearchRadius = tuning::planner::goal_search_cells;
 
 // Where the robot may go. Built once per re-plan and then only read, so both
 // searches and the "is my path still valid" check all see the same map.

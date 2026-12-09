@@ -19,6 +19,7 @@ class QLabel;
 class QLineEdit;
 class QPushButton;
 class QSpinBox;
+class QTcpSocket;
 class QTimer;
 
 class MainWindow : public QMainWindow {
@@ -63,6 +64,8 @@ private:
     void handleMouseMove(const QPoint& pos);
     void setMouseCaptured(bool captured);
     void updateQuality();
+    void requestCodeStatus();
+    void finishCodeStatus();
 
     DesiredStateSlot slot_;
     InputController input_;
@@ -90,6 +93,10 @@ private:
     QPushButton* map_button_ = nullptr;
     QPushButton* reset_button_ = nullptr;
     QTimer* tick_timer_ = nullptr;
+    QTcpSocket* code_socket_ = nullptr;
+    QTimer* code_timeout_ = nullptr;
+    QString connected_host_;
+    qint64 next_code_check_ = 0;
 
     QElapsedTimer uptime_;
     std::deque<qint64> arrivals_;  // telemetry arrival times, for link quality

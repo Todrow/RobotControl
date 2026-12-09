@@ -1,6 +1,7 @@
 // socket_utils.h first: on Windows it has to pull in winsock2.h ahead of
 // anything that could reach windows.h.
 #include "systems/rpi/link/socket_utils.h"
+#include "tuning.h"
 
 #include "control_loop.h"
 
@@ -19,7 +20,7 @@
 namespace {
 
 // How long the loop may sit in accept() before looking at the clock again.
-constexpr auto kAcceptPoll = std::chrono::milliseconds(200);
+constexpr auto kAcceptPoll = std::chrono::milliseconds(tuning::control::accept_poll_ms);
 // Shorter while driving itself: with no operator connected this is also how
 // often the ESP32 gets fed, and it stops the motors after 500 ms of silence.
 // It is also the resolution at which a stop-and-scan burst can be delivered
@@ -27,15 +28,15 @@ constexpr auto kAcceptPoll = std::chrono::milliseconds(200);
 // autonomy slot at the same period could miss one entirely or stretch it to
 // double. With a controller attached the inner loop already applies commands
 // every COMMAND_PERIOD_MS, so this only governs the unattended case.
-constexpr auto kAutonomousPoll = std::chrono::milliseconds(20);
+constexpr auto kAutonomousPoll = std::chrono::milliseconds(tuning::control::autonomous_poll_ms);
 // A controller that goes quiet this long has lost the link. Far above
 // proto::COMMAND_PERIOD_MS, so ordinary scheduling jitter never trips it.
-constexpr auto kReceiveTimeout = std::chrono::milliseconds(500);
-constexpr auto kManualMaxAge = std::chrono::milliseconds(75);
-constexpr auto kVideoGrace = std::chrono::seconds(15);
+constexpr auto kReceiveTimeout = std::chrono::milliseconds(tuning::control::receive_timeout_ms);
+constexpr auto kManualMaxAge = std::chrono::milliseconds(tuning::control::manual_max_age_ms);
+constexpr auto kVideoGrace = std::chrono::seconds(tuning::control::video_grace_s);
 // An autonomy command older than this reads as STOP: the explorer thread has
 // stalled, and a robot must not keep driving on a command nobody is refreshing.
-constexpr auto kAutonomyMaxAge = std::chrono::milliseconds(400);
+constexpr auto kAutonomyMaxAge = std::chrono::milliseconds(tuning::control::autonomy_max_age_ms);
 
 // Manual and autonomous commands use the same brake before reaching the drive.
 proto::DriveCommand gated(const proto::DriveCommand& command, const RobotOptions& options,
@@ -64,7 +65,7 @@ void publishSensors(DriveController& drive, RobotState& state) {
         std::chrono::nanoseconds(state.last_drive_motion_ns.load())));
     const auto received = imu::Clock::now();
     if (!telemetry.imu_samples.empty()) {
-        state.imu.publish(telemetry.imu_samples, received, last_motion, 0.0f);
+        state.imu.publish(telemetry.imu_samples, received, last_motion, tuning::imu::magnetic_reference_ut);
     } else if (telemetry.fused_heading_centideg) {
         state.imu.publishFused(*telemetry.fused_heading_centideg, received);
     }
@@ -107,7 +108,7 @@ void applyModeRequest(RobotState& state) {
         const auto last_motion = net::Clock::time_point(std::chrono::duration_cast<net::Clock::duration>(
             std::chrono::nanoseconds(state.last_drive_motion_ns.load())));
         if (!state.command_link_up.load() || !snapshot || !snapshot->tracking ||
-            now - snapshot->stamp > std::chrono::milliseconds(500)) {
+            now - snapshot->stamp > std::chrono::milliseconds(tuning::autonomy::pose_max_age_ms)) {
             if (state.mode.load() == ControlMode::Manual) {
                 auto expected = ControlMode::Explore;
                 state.mode_requested.compare_exchange_strong(expected, ControlMode::Manual);
@@ -115,7 +116,8 @@ void applyModeRequest(RobotState& state) {
             }
             return;
         }
-        if (now - last_motion < std::chrono::milliseconds(400)) return;
+        if (now - last_motion < std::chrono::milliseconds(tuning::inspection::start_settle_ms))
+            return;
     }
     state.autonomy.clear();
     state.mode.store(wanted);

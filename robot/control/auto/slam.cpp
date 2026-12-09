@@ -1,4 +1,5 @@
 #include "control/auto/slam.h"
+#include "tuning.h"
 
 #include <algorithm>
 #include <cmath>
@@ -13,34 +14,34 @@ namespace {
 constexpr float kPi = 3.14159265358979f;
 
 // Side of one coarse cell, in fine cells. 4 * 5 cm = 20 cm blocks.
-constexpr int kCoarseFactor = 4;
-constexpr int kCoarseCells = OccupancyGrid::kCells / kCoarseFactor;
+constexpr int kCoarseFactor = tuning::slam::coarse_factor;
+constexpr int kCoarseCells = (OccupancyGrid::kCells + kCoarseFactor - 1) / kCoarseFactor;
 
 // How much a wall bleeds into its neighbours in the likelihood field. Without
 // this, a scan taken half a cell further along scores zero and the match is
 // lost; with too much, everything scores well and the peak stops being sharp
 // enough to locate the robot. One cell of strong bleed and one of weak is
 // enough for 5 cm cells.
-constexpr int kFieldPeak = 255;
-constexpr int kFieldNear = 150;  // the 8 cells touching a wall
-constexpr int kFieldFar = 60;    // the ring beyond those
+constexpr int kFieldPeak = tuning::slam::field_peak;
+constexpr int kFieldNear = tuning::slam::field_near;  // the 8 cells touching a wall
+constexpr int kFieldFar = tuning::slam::field_far;    // the ring beyond those
 
 // How far a wall bleeds, in metres, converted to whatever that is in cells.
-constexpr float kBlurMetres = 0.10f;
+constexpr float kBlurMetres = tuning::slam::blur_m;
 const int kBlurCells =
     std::max(1, static_cast<int>(kBlurMetres / OccupancyGrid::kResolution + 0.5f));
 
 // Fewest scan points that have to fall on known ground before a score means
 // anything. Below this the robot is essentially somewhere new and the previous
 // pose is the best estimate available.
-constexpr int kMinMatchedPoints = 25;
+constexpr int kMinMatchedPoints = tuning::slam::min_matched_points;
 
 // Two neighbouring beams whose ranges differ by more than this are looking at
 // different surfaces, so nothing is interpolated between them.
-constexpr float kSameSurfaceStepM = 0.25f;
+constexpr float kSameSurfaceStepM = tuning::slam::max_surface_step_m;
 // Ceiling on interpolated beams per gap, so one distant wall cannot turn a
 // single scan into tens of thousands of ray-casts.
-constexpr int kMaxInterpolatedBeams = 8;
+constexpr int kMaxInterpolatedBeams = tuning::slam::max_interpolated_beams;
 
 float wrapAngle(float radians) noexcept { return std::remainder(radians, 2.0f * kPi); }
 
@@ -84,7 +85,8 @@ float Slam::scoreAt(const LaserScan& scan, const Pose2D& pose, bool coarse) cons
     }
     // Too little overlap to judge. Reporting a confident score off a handful of
     // points would let a chance alignment of five readings move the robot.
-    if (counted < kMinMatchedPoints || static_cast<size_t>(counted) * 4 < scan.size()) return 0.0f;
+    if (counted < kMinMatchedPoints ||
+        static_cast<size_t>(counted) * tuning::slam::overlap_divisor < scan.size()) return 0.0f;
     return static_cast<float>(total) / (static_cast<float>(counted) * kFieldPeak);
 }
 
@@ -94,12 +96,14 @@ Pose2D Slam::searchAround(const LaserScan& scan, const Pose2D& seed, float step_
     const auto rank = [&](float score, const Pose2D& candidate) {
         if (score <= 0.0f) return score;
         if (translation_limit > 0.0f)
-            score -= .07f * std::hypot(candidate.x-pose_.x, candidate.y-pose_.y);
+            score -= tuning::slam::translation_penalty_per_m *
+                     std::hypot(candidate.x-pose_.x, candidate.y-pose_.y);
         if (!heading_prior) return score;
         const float error = std::fabs(wrapAngle(candidate.theta - *heading_prior));
         // A small tie-break in favour of IMU-consistent rotations. Strong lidar
         // evidence can still correct drift. Keep raw lidar score for acceptance.
-        return score - std::min(0.06f, error * 0.15f);
+        return score - std::min(tuning::slam::max_heading_penalty,
+                                error * tuning::slam::heading_penalty_per_rad);
     };
     Pose2D best = seed;
     best_score = scoreAt(scan, seed, coarse);
@@ -226,7 +230,7 @@ void Slam::integrate(const LaserScan& scan, const Pose2D& pose) {
         const size_t b = order[i + 1];
         if (std::fabs(range[a] - range[b]) > kSameSurfaceStepM) continue;
         const float gap = std::fabs(wrapAngle(bearing[b] - bearing[a]));
-        if (gap > 3.0f * kPi / 180.0f) continue; // never bridge an unobserved wedge
+        if (gap > tuning::slam::max_interpolated_gap_deg * kPi / 180.0f) continue;
         const float arc = gap * std::max(range[a], range[b]);
         const int extra = std::min(kMaxInterpolatedBeams,
                                    static_cast<int>(arc / (OccupancyGrid::kResolution * 0.8f)));
@@ -316,9 +320,12 @@ bool Slam::update(const LaserScan& scan, std::optional<imu::Heading> heading, bo
     if (heading && !std::isfinite(heading->radians)) heading.reset();
     score_ = 0.0f;
     if (static_cast<int>(scan.points.size()) < options_.min_points) return false;
-    for (const auto& p : scan.points)
-        if (!std::isfinite(p.x) || !std::isfinite(p.y) ||
-            std::hypot(p.x, p.y) < 0.03f || std::hypot(p.x, p.y) > 12.01f) return false;
+    for (const auto& p : scan.points) {
+        if (!std::isfinite(p.x) || !std::isfinite(p.y)) return false;
+        const float range_m = std::hypot(p.x, p.y);
+        if (range_m < tuning::slam::min_scan_range_m ||
+            range_m > tuning::slam::max_scan_range_m) return false;
+    }
 
     if (!started_) {
         // The first revolution defines the map frame. There is nothing to match
@@ -350,7 +357,7 @@ bool Slam::update(const LaserScan& scan, std::optional<imu::Heading> heading, bo
     std::optional<float> heading_prior;
     if (heading && last_heading_ && heading->segment == last_heading_->segment &&
         heading->stamp > last_heading_->stamp &&
-        heading->stamp - last_heading_->stamp <= std::chrono::milliseconds(700)) {
+        heading->stamp - last_heading_->stamp <= std::chrono::milliseconds(tuning::slam::max_heading_gap_ms)) {
         const double delta = heading->radians - last_heading_->radians;
         if (std::isfinite(delta)) {
             seed.theta = wrapAngle(pose_.theta + static_cast<float>(std::remainder(delta, 2.0*imu::kPi)));
@@ -361,12 +368,12 @@ bool Slam::update(const LaserScan& scan, std::optional<imu::Heading> heading, bo
     // Three passes, wide and blurred first, then narrow and sharp. A single pass
     // fine enough to be accurate would have to cover the whole window at 1 cm
     // steps -- hundreds of times the work for the same answer.
-    const float coarse_step = OccupancyGrid::kResolution * kCoarseFactor;  // 20 cm
+    const float coarse_step = OccupancyGrid::kResolution * kCoarseFactor;
     const int coarse_radius =
         std::max(1, static_cast<int>(options_.search_radius_m / coarse_step + 0.5f));
-    const float coarse_step_rad = 6.0f * kPi / 180.0f;
-    const int coarse_turns =
-        std::max(1, static_cast<int>(options_.search_radius_deg / 6.0f + 0.5f));
+    const float coarse_step_rad = tuning::slam::coarse_angle_step_deg * kPi / 180.0f;
+    const int coarse_turns = std::max(1, static_cast<int>(
+        options_.search_radius_deg / tuning::slam::coarse_angle_step_deg + 0.5f));
     const float elapsed = std::chrono::duration<float>(scan.stamp - last_scan_stamp_).count();
     const float translation_limit = options_.max_translation_speed_mps > 0 && elapsed > 0 ?
         std::min(options_.search_radius_m,
@@ -375,14 +382,18 @@ bool Slam::update(const LaserScan& scan, std::optional<imu::Heading> heading, bo
     float score = 0.0f;
     Pose2D best = searchAround(scan, seed, coarse_step, coarse_step_rad, coarse_radius,
                                coarse_turns, true, score, heading_prior, translation_limit);
-    best = searchAround(scan, best, OccupancyGrid::kResolution, 2.0f * kPi / 180.0f, 4, 3, false,
+    best = searchAround(scan, best, OccupancyGrid::kResolution,
+                        tuning::slam::medium_angle_step_deg * kPi / 180.0f,
+                        tuning::slam::medium_radius_cells, tuning::slam::medium_angle_steps, false,
                         score, heading_prior, translation_limit);
-    best = searchAround(scan, best, OccupancyGrid::kResolution / 4.0f, 0.5f * kPi / 180.0f, 3, 3,
-                        false, score, heading_prior, translation_limit);
+    best = searchAround(scan, best, OccupancyGrid::kResolution / tuning::slam::fine_steps_per_cell,
+                        tuning::slam::fine_angle_step_deg * kPi / 180.0f,
+                        tuning::slam::fine_radius_steps, tuning::slam::fine_angle_steps, false,
+                        score, heading_prior, translation_limit);
 
     // Let updateWithImu retry the original beams when the orientation
     // disagrees. A corrected scan can itself be distorted by a bad gyro.
-    constexpr float max_heading_disagreement = 20.0f * kPi / 180.0f;
+    constexpr float max_heading_disagreement = tuning::slam::max_heading_disagreement_deg * kPi / 180.0f;
     score_ = score;
     if (score < options_.min_score || (heading_prior &&
         std::fabs(wrapAngle(best.theta - *heading_prior)) > max_heading_disagreement)) {
@@ -488,7 +499,7 @@ void runSlam(const RobotOptions& options, RobotState& state) {
                 headings = state.imu.recent(now);
             }
         }
-        const bool tracking = now - scan.stamp <= std::chrono::milliseconds(500) &&
+        const bool tracking = now - scan.stamp <= std::chrono::milliseconds(tuning::slam::tracking_max_age_ms) &&
             slam.updateWithImu(scan, headings, stationary);
         if (tracking) {
             accepted_stamp = scan.stamp;

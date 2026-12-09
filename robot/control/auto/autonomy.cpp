@@ -1,4 +1,5 @@
 #include "control/auto/autonomy.h"
+#include "tuning.h"
 
 #include <chrono>
 #include <cstdio>
@@ -13,8 +14,10 @@
 
 namespace {
 
-constexpr auto kCycle = std::chrono::milliseconds(50);
-constexpr auto kMinimumInspectionBudget = std::chrono::seconds(90);
+constexpr auto kCycle = std::chrono::milliseconds(tuning::autonomy::cycle_ms);
+constexpr auto kPoseMaxAge = std::chrono::milliseconds(tuning::autonomy::pose_max_age_ms);
+constexpr auto kMinimumInspectionBudget = std::chrono::seconds(tuning::inspection::min_mission_s);
+constexpr auto kMeasurementTimeout = std::chrono::seconds(tuning::inspection::measurement_s);
 
 proto::DriveCommand stop() noexcept { return {proto::Direction::STOP, 0.0f}; }
 
@@ -57,7 +60,7 @@ void runAutonomy(const RobotOptions& options, RobotState& state) {
             route_epoch = latest->epoch;
         }
         if (mode != ControlMode::Return && latest && latest->tracking &&
-            net::Clock::now() - latest->stamp < std::chrono::milliseconds(500)) {
+            net::Clock::now() - latest->stamp < kPoseMaxAge) {
             // Keep the route through an intentionally offline exploration too.
             // No route is seeded before a command connection has ever existed.
             if (linked || return_route.available()) {
@@ -116,7 +119,7 @@ void runAutonomy(const RobotOptions& options, RobotState& state) {
         if (!snapshot || !snapshot->tracking ||
             !std::isfinite(snapshot->match_score) ||
             snapshot->match_score < options.slam.min_score ||
-            net::Clock::now() - snapshot->stamp > std::chrono::milliseconds(500)) {
+            net::Clock::now() - snapshot->stamp > kPoseMaxAge) {
             // No recent accepted localisation: hold still until SLAM recovers.
             pacer.reset();
             state.plan.clear();
@@ -175,20 +178,23 @@ void runAutonomy(const RobotOptions& options, RobotState& state) {
             const auto now = net::Clock::now();
             inspection.start(snapshot->pose, now, distance);
             inspection_deadline = now + std::max(kMinimumInspectionBudget,
-                2 * Inspection::outboundBudget(distance) + std::chrono::seconds(25));
+                2 * Inspection::outboundBudget(distance) +
+                std::chrono::seconds(tuning::inspection::mission_margin_s));
             inspection_started = true;
         }
         if (inspection.phase() == Inspection::Phase::Measure && measurement == 0) {
             state.measurement_ready_after_ns.store(0); // inspection already settled for a second
+            const auto deadline = net::Clock::now() + kMeasurementTimeout;
             state.measurement_deadline_ns.store(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                net::Clock::now().time_since_epoch()).count() + 5000000000LL);
+                deadline.time_since_epoch()).count());
             measurement = state.measurement_requested.fetch_add(1) + 1;
             std::printf("[inspection] stationary light measurement requested\n");
         }
         bool obstacle = false;
         if (inspection.phase() == Inspection::Phase::Outbound) {
             const auto& hull = options.lidar.footprint;
-            const float turn_margin_mm = (hull.radiusM() - hull.front_m) * 1000 + 35;
+            const float turn_margin_mm =
+                (hull.radiusM() - hull.front_m) * 1000 + tuning::inspection::turn_margin_mm;
             const auto clearance = motionClearance(state, options.lidar,
                 {proto::Direction::FORWARD, options.autonomy.speed}, turn_margin_mm);
             if (clearance == DriveClearance::Unknown) {

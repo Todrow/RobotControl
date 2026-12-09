@@ -11,6 +11,7 @@
 #include <QMouseEvent>
 #include <QPushButton>
 #include <QSpinBox>
+#include <QTcpSocket>
 #include <QTimer>
 #include <QVBoxLayout>
 #include <algorithm>
@@ -29,6 +30,9 @@ namespace {
 constexpr int kTelemetryStaleMs = 1000;
 constexpr int kQualityWindowMs = 2000;
 constexpr int kMargin = 12;
+constexpr quint16 kCodeStatusPort = 5006;  // robotcontrol-status.socket
+constexpr int kCodeStatusPeriodMs = 5000;
+constexpr int kCodeStatusTimeoutMs = 1500;
 
 const char* kPanelStyle =
     "QWidget { background: rgba(20,20,22,235); color: #e4e4e8; }"
@@ -101,6 +105,18 @@ MainWindow::MainWindow(QWidget* parent)
             Qt::QueuedConnection);
     connect(&map_client_, &MapClient::statusChanged, this, &MainWindow::onMapStatus,
             Qt::QueuedConnection);
+
+    code_socket_ = new QTcpSocket(this);
+    code_socket_->setReadBufferSize(64);
+    code_timeout_ = new QTimer(this);
+    code_timeout_->setSingleShot(true);
+    connect(code_timeout_, &QTimer::timeout, this, &MainWindow::finishCodeStatus);
+    connect(code_socket_, &QTcpSocket::readyRead, this, [this] {
+        if (code_socket_->canReadLine()) finishCodeStatus();
+    });
+    connect(code_socket_, &QTcpSocket::errorOccurred, this, [this] {
+        if (code_timeout_->isActive()) finishCodeStatus();
+    });
 
     tick_timer_ = new QTimer(this);
     connect(tick_timer_, &QTimer::timeout, this, &MainWindow::tick);
@@ -419,6 +435,9 @@ void MainWindow::onConnectClicked() {
         video_.stop();
         conn_.stop();
         map_client_.stop();
+        code_timeout_->stop();
+        code_socket_->abort();
+        hud_->setCodeStatus(HudOverlay::CodeStatus::Offline);
         onMapStatus(false);
         map_view_->clearMap();
         setMouseCaptured(false);
@@ -432,10 +451,13 @@ void MainWindow::onConnectClicked() {
         return;
     }
 
-    conn_.start(host_edit_->text().trimmed(), static_cast<uint16_t>(command_port_->value()),
+    connected_host_ = host_edit_->text().trimmed();
+    conn_.start(connected_host_, static_cast<uint16_t>(command_port_->value()),
                 static_cast<uint16_t>(telemetry_port_->value()));
     video_.start(static_cast<quint16>(video_port_->value()), video_widget_->winId());
-    map_client_.start(host_edit_->text().trimmed(), static_cast<uint16_t>(map_port_->value()));
+    map_client_.start(connected_host_, static_cast<uint16_t>(map_port_->value()));
+    hud_->setCodeStatus(HudOverlay::CodeStatus::Checking);
+    requestCodeStatus();
     updateVideoRect();
     connected_at_ = uptime_.elapsed();
     arrivals_.clear();
@@ -517,6 +539,7 @@ void MainWindow::updateQuality() {
 }
 
 void MainWindow::tick() {
+    if (conn_.running() && uptime_.elapsed() >= next_code_check_) requestCodeStatus();
     const bool fresh = last_telemetry_ >= 0 && uptime_.elapsed() - last_telemetry_ < kTelemetryStaleMs;
     if (!fresh) {
         hud_->clearTelemetry();
@@ -524,6 +547,28 @@ void MainWindow::tick() {
     }
     yaw_view_->setDesiredYaw(slot_.get().camera.yaw);
     updateQuality();
+}
+
+void MainWindow::requestCodeStatus() {
+    next_code_check_ = uptime_.elapsed() + kCodeStatusPeriodMs;
+    code_timeout_->start(kCodeStatusTimeoutMs);
+    code_socket_->connectToHost(connected_host_, kCodeStatusPort);
+}
+
+void MainWindow::finishCodeStatus() {
+    code_timeout_->stop();
+    const QByteArray text = code_socket_->canReadLine() ? code_socket_->readLine().trimmed()
+                                                      : QByteArray{};
+    code_socket_->abort();
+
+    using Status = HudOverlay::CodeStatus;
+    auto status = Status::Unknown;
+    if (text == "current") status = Status::Current;
+    else if (text == "build-failed") status = Status::BuildFailed;
+    else if (text == "fetch-failed") status = Status::FetchFailed;
+    else if (text == "checking") status = Status::Checking;
+    else if (text == "disabled") status = Status::Disabled;
+    hud_->setCodeStatus(status);
 }
 
 void MainWindow::handleKey(QKeyEvent* event, bool pressed) {

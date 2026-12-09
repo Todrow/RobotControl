@@ -1,4 +1,5 @@
 #include "systems/rpi/link/socket_utils.h"
+#include "tuning.h"
 
 #include <algorithm>
 #include <array>
@@ -40,13 +41,13 @@ using LidarDriver = ldlidar::LDLidarDriverLinuxInterface;
 constexpr ldlidar::LDType kLidarType = ldlidar::LDType::LD_19;
 constexpr uint32_t kBaudrate = 230400;
 
-constexpr float kScanMaxRangeMm = 12000.0f;
+constexpr float kScanMaxRangeMm = tuning::lidar::scan_max_range_mm;
 
 // How long to wait for the port to name itself / for the first scan.
-constexpr int64_t kCommTimeoutMs = 2000;
+constexpr int64_t kCommTimeoutMs = tuning::lidar::comm_timeout_ms;
 // Consecutive failed reads before the device is closed and reopened. At the
 // default period that is a couple of seconds of silence.
-constexpr int kMaxReadFailures = 20;
+constexpr int kMaxReadFailures = tuning::lidar::max_read_failures;
 
 // ---------------------------------------------------------------------------
 //  Port discovery. Nothing is configured: every serial device the system
@@ -195,8 +196,7 @@ void runSimulated(const RobotOptions& options, RobotState& state) {
         const auto wheels = driveWheelPower({direction, speed});
         const float vr = wheels.right * options.lidar.zone.max_speed_mm_s / 100000.0f;
         const float vl = wheels.left * options.lidar.zone.max_speed_mm_s / 100000.0f;
-        constexpr float simulated_track_m = 0.20f; // simulation geometry, not a hardware measurement
-        const float turn = (vr - vl) / simulated_track_m * dt;
+        const float turn = (vr - vl) / tuning::lidar::simulated_track_m * dt;
         const float distance = (vr + vl) * 0.5f * dt;
         pose.x += distance * std::cos(pose.theta + turn * 0.5f);
         pose.y += distance * std::sin(pose.theta + turn * 0.5f);

@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "control/auto/map_types.h"
+#include "tuning.h"
 #include "options.h"
 #include "protocol.h"
 
@@ -23,7 +24,7 @@ class PathFollower {
 public:
     // How far ahead on the path to aim. Too short and the robot wobbles chasing
     // the point under its own nose; too long and it cuts corners into walls.
-    static constexpr float kLookaheadM = 0.35f;
+    static constexpr float kLookaheadM = tuning::planner::lookahead_m;
 
     // Adopt a freshly planned route. `goal` is the place actually wanted, which
     // is the last path cell but stated separately: a re-plan may stop short of

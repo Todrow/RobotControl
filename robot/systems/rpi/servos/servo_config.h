@@ -4,20 +4,22 @@
 #include <cmath>
 #include <string>
 
+#include "tuning.h"
+
 struct ServoAxisConfig {
-    int channel = 0;
-    int min_us = 500;
-    int center_us = 1500;
-    int max_us = 2500;
-    bool inverted = false;
+    int channel = tuning::servo::pitch_channel;
+    int min_us = tuning::servo::min_us;
+    int center_us = tuning::servo::center_us;
+    int max_us = tuning::servo::max_us;
+    bool inverted = tuning::servo::inverted;
 };
 
 struct ServoOptions {
-    bool enabled = false;
+    bool enabled = tuning::servo::enabled;
     // Empty means the Pi 4 PWM0 device (DT node pwm@7e20c000), not any PWM chip.
-    std::string pwm_chip;
-    ServoAxisConfig pitch{0, 500, 1500, 2500, false};
-    ServoAxisConfig yaw{1, 500, 1500, 2500, false};
+    std::string pwm_chip = tuning::servo::pwm_chip;
+    ServoAxisConfig pitch;
+    ServoAxisConfig yaw{tuning::servo::yaw_channel};
 };
 
 inline bool validServoAxis(const ServoAxisConfig& axis) {

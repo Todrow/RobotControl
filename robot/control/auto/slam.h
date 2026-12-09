@@ -1,39 +1,9 @@
 #pragma once
 // SLAM: where am I, and what does the room look like.
 //
-<<<<<<< HEAD
 // Local scan-to-map SLAM. An optional yaw delta from raw IMU or a fused ESP32
 // heading helps rank rotations. Translation still comes from lidar.
 // The map has no pose graph or loop closure.
-=======
-// Scan matching, seeded by a gyro when one is on the line. This robot has no
-// encoders, so translation still comes entirely from sliding and rotating each
-// revolution over the map already built until it fits best -- that offset *is*
-// the movement since the last scan. What the ESP32's MPU/compass heading adds (see
-// systems/esp32/motor_driver/imu_compass.h and systems/rpi/drive/drive_controller.cpp) is
-// a starting guess for the ROTATION half of that search: the heading it
-// reports between two revolutions moves the search window's centre instead of
-// leaving it at zero rotation. It never narrows the window and never feeds
-// translation -- a missing or stale gyro reading falls back to exactly the old
-// zero-rotation guess, so the search radius still has to cover the case where
-// the gyro is wrong or absent. See SlamOptions::search_radius_deg.
-//
-// Then the scan is burned into the map from the pose that won, and the next
-// revolution matches against the improved map.
-//
-// What this deliberately is not: there is no pose graph and no loop closure.
-// Drift accumulates and never gets corrected -- drive a long loop and the far
-// end will not line up with the near end. That is the honest limit of one file
-// of scan matching (now with a gyro-seeded guess, not a fused estimate), and it
-// is fine for exploring a room. Fixing it is a different class of problem
-// (graph optimisation), not a tweak to this one.
-//
-// Where it still fails, concretely: a long blank corridor. Sliding a scan along
-// a featureless wall costs nothing in match score, so the robot cannot tell how
-// far it has travelled and the map compresses -- the gyro has nothing to say
-// about that, it only ever reports rotation. Corners, doorways and furniture
-// are what make matching work.
->>>>>>> 83e0f508e420d5c74ee1934e438311970873de7f
 
 #include <cstdint>
 #include <optional>

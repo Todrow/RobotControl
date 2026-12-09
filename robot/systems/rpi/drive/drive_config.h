@@ -3,12 +3,13 @@
 #include <string>
 
 #include "systems/esp32/uart_protocol.h"
+#include "tuning.h"
 
 struct DriveOptions {
-    bool enabled = false;
-    std::string device = "/dev/serial0";
+    bool enabled = tuning::drive::enabled;
+    std::string device = tuning::drive::device;
     int baud = esp32_uart::DEFAULT_BAUD;
-    bool imu_telemetry = false;
+    bool imu_telemetry = tuning::drive::imu_telemetry;
 };
 
 inline bool validDriveBaud(int baud) noexcept {

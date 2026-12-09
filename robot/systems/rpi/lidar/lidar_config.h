@@ -2,6 +2,7 @@
 
 #include <string>
 #include "control/safety/footprint.h"
+#include "tuning.h"
 #include "control/safety/obstacle_check.h"
 
 // How the sector distances are produced. `Device` measures with the real lidar
@@ -13,24 +14,24 @@ enum class LidarSource { Device, Simulated, Disabled };
 
 struct LidarOptions {
     RobotFootprint footprint;
-    std::string device;  // Empty: discover USB serial ports; otherwise use only this port.
-    float front_offset_deg = 0.0f;
-    bool mirror_angle = false;
+    std::string device = tuning::lidar::device;  // Empty: discover USB serial ports; otherwise use only this port.
+    float front_offset_deg = tuning::lidar::front_offset_deg;
+    bool mirror_angle = tuning::lidar::mirror_angle;
     LidarSource source = LidarSource::Device;
-    int period_ms = 100;   // How often the module publishes a fresh sample.
-    int max_age_ms = 250;  // Older than this and the sample stops being trusted.
+    int period_ms = tuning::lidar::period_ms;   // How often the module publishes a fresh sample.
+    int max_age_ms = tuning::lidar::max_age_ms;  // Older than this and the sample stops being trusted.
     // Apply the obstacle check to commands before they reach the drive.
     // --obstacle-no-enforce is available for sensor-only runs.
-    bool enforce = true;
+    bool enforce = tuning::safety::enforce_lidar;
     // The real device path (readDistances) clamps every sector to this: a reading
     // further out is dropped and a sector with no echo in range reads as exactly
     // this value. It has to sit above the widest the speed-scaled zone can grow
     // (red_max_mm + yellow_margin_mm), or a clear sector reads Red the moment the
     // closing speed pushes the zone past the clamp. SLAM uses its own, far wider
     // range and is unaffected.
-    int sector_range_mm = 1500;
+    int sector_range_mm = tuning::lidar::sector_range_mm;
     // The red/yellow bands are speed-scaled: see BrakingZone in obstacle_check.h.
-    int stop_clearance_mm = 100; // clear air beyond the measured rectangular hull
+    int stop_clearance_mm = tuning::safety::stop_clearance_mm; // clear air beyond the measured rectangular hull
     BrakingZone zone;
 };
 

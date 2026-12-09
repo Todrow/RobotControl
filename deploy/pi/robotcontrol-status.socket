@@ -1,0 +1,10 @@
+[Unit]
+Description=RobotControl build status socket
+
+[Socket]
+ListenStream=5006
+Accept=yes
+MaxConnections=8
+
+[Install]
+WantedBy=sockets.target

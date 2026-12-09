@@ -3,6 +3,7 @@
 #endif
 
 #include "systems/rpi/camera/camera_stream.h"
+#include "tuning.h"
 
 #include <chrono>
 #include <algorithm>
@@ -28,8 +29,8 @@ extern char** environ;
 namespace {
 
 using Clock = std::chrono::steady_clock;
-constexpr auto POLL_INTERVAL = std::chrono::milliseconds(100);
-constexpr auto RETRY_INTERVAL = std::chrono::seconds(3);
+constexpr auto POLL_INTERVAL = std::chrono::milliseconds(tuning::server::camera_poll_ms);
+constexpr auto RETRY_INTERVAL = std::chrono::seconds(tuning::server::camera_retry_s);
 
 bool hasElement(const char* name) {
     GstElementFactory* factory = gst_element_factory_find(name);

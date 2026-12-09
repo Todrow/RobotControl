@@ -1,4 +1,5 @@
 #include "control/auto/path_follower.h"
+#include "tuning.h"
 
 #include <cmath>
 #include <utility>
@@ -71,7 +72,7 @@ proto::DriveCommand PathFollower::step(const Pose2D& pose, const AutonomyOptions
     // swinging round; arcs are for fine corrections only.
     if (std::fabs(degrees) > options.turn_in_place_deg)
         return {degrees > 0.0f ? proto::Direction::LEFT : proto::Direction::RIGHT, options.speed};
-    if (std::fabs(degrees) > 10.0f)
+    if (std::fabs(degrees) > tuning::planner::arc_turn_deg)
         return {degrees > 0.0f ? proto::Direction::FORWARD_LEFT : proto::Direction::FORWARD_RIGHT,
                 options.speed};
     return {proto::Direction::FORWARD, options.speed};

@@ -1,4 +1,5 @@
 #include "control/manual/teleop.h"
+#include "tuning.h"
 
 #include <cmath>
 
@@ -21,7 +22,7 @@ bool Teleop::accept(const OperatorIntent& intent) noexcept {
     // The controller repeats the full state every COMMAND_PERIOD_MS, so most
     // intents are identical to the last one. Only real changes are worth a log
     // line; the tolerance is below what the operator's input can resolve.
-    constexpr float kEpsilon = 0.001f;
+    constexpr float kEpsilon = tuning::control::teleop_log_delta;
     const bool changed =
         !have_previous_ || intent.drive.direction != previous_.drive.direction ||
         std::fabs(intent.drive.speed - previous_.drive.speed) > kEpsilon ||

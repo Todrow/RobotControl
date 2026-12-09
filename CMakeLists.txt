@@ -26,7 +26,7 @@ if(BUILD_CONTROL OR BUILD_ROBOT)
 endif()
 
 if(BUILD_CONTROL)
-    find_package(Qt6 REQUIRED COMPONENTS Widgets)
+    find_package(Qt6 REQUIRED COMPONENTS Widgets Network)
     add_executable(control
         control/main.cpp
         control/net/tcp_connection.cpp
@@ -53,7 +53,7 @@ if(BUILD_CONTROL)
     if(TARGET Qt6::EntryPointPrivate)
         target_link_libraries(control PRIVATE Qt6::EntryPointPrivate)
     endif()
-    target_link_libraries(control PRIVATE Qt6::Widgets gstreamer Threads::Threads ws2_32)
+    target_link_libraries(control PRIVATE Qt6::Widgets Qt6::Network gstreamer Threads::Threads ws2_32)
 
     find_program(WINDEPLOYQT NAMES windeployqt windeployqt-qt6 HINTS "${Qt6_DIR}/../../../bin")
     if(WINDEPLOYQT)

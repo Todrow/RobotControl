@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "drive_config.h"
+#include "tuning.h"
 #include "protocol.h"
 #include "systems/esp32/imu_telemetry.h"
 
@@ -15,7 +16,7 @@ struct WheelPower {
 
 // Share of the commanded speed left on the inner wheel of a diagonal; the outer
 // wheel keeps the full speed. Lower means a tighter arc.
-constexpr float kDiagonalInnerFactor = 0.5f;
+constexpr float kDiagonalInnerFactor = tuning::drive::diagonal_inner_factor;
 
 // Signed power: positive moves forward, negative moves backward.
 // LEFT/RIGHT turn in place. Diagonals drive both wheels the same way and slow

@@ -25,9 +25,9 @@ if [[ ! -e /etc/robotcontrol/robotcontrol.conf ]]; then
     install -m 644 "$here/robotcontrol.conf" /etc/robotcontrol/robotcontrol.conf
 fi
 install -m 755 "$here/update.sh" /usr/local/lib/robotcontrol/update.sh
-for unit in robotcontrol.service robotcontrol-update.service; do
+for unit in robotcontrol.service robotcontrol-update.service robotcontrol-status.socket robotcontrol-status@.service; do
     sed "s/@ROBOT_USER@/$user/g" "$here/$unit" > "/etc/systemd/system/$unit"
 done
 systemctl daemon-reload
-systemctl enable robotcontrol.service
+systemctl enable robotcontrol.service robotcontrol-status.socket
 printf 'Enabled at next boot. Configure /etc/robotcontrol/robotcontrol.conf before testing.\n'

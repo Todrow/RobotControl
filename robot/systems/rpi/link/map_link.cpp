@@ -1,4 +1,5 @@
 #include "systems/rpi/link/socket_utils.h"
+#include "tuning.h"
 
 #include "systems/rpi/link/map_link.h"
 #include <cmath>
@@ -13,7 +14,7 @@ namespace {
 
 // Twice a second. The map is for the operator eyes, not for control, and a
 // 400x400 grid does not change meaningfully faster than that.
-constexpr auto kMapPeriod = std::chrono::milliseconds(500);
+constexpr auto kMapPeriod = std::chrono::milliseconds(tuning::server::map_period_ms);
 // How long to wait on an incoming request before going back to sending. Short
 // enough that a button press or a tap is acted on within one frame.
 constexpr auto kPollTimeout = std::chrono::milliseconds(20);
@@ -128,9 +129,12 @@ bool handleRequest(net::Socket& client, const mapproto::FrameHeader& header, Rob
         const auto now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
             net::Clock::now().time_since_epoch()).count();
         state.mode_requested.store(ControlMode::Manual);
-        state.measurement_ready_after_ns.store(now_ns + 500000000);
-        state.measurement_hold_until_ns.store(now_ns + 1000000000);
-        state.measurement_deadline_ns.store(now_ns + 1000000000);
+        constexpr auto settle = std::chrono::milliseconds(tuning::inspection::manual_settle_ms);
+        constexpr auto hold = std::chrono::milliseconds(tuning::inspection::manual_hold_ms);
+        constexpr auto timeout = std::chrono::milliseconds(tuning::inspection::manual_timeout_ms);
+        state.measurement_ready_after_ns.store(now_ns + std::chrono::nanoseconds(settle).count());
+        state.measurement_hold_until_ns.store(now_ns + std::chrono::nanoseconds(hold).count());
+        state.measurement_deadline_ns.store(now_ns + std::chrono::nanoseconds(timeout).count());
         state.measurement_requested.fetch_add(1);
         return true;
     }

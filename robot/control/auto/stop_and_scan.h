@@ -33,11 +33,12 @@
 #include <memory>
 
 #include "control/auto/map_types.h"
+#include "tuning.h"
 #include "protocol.h"
 
 // THE SWITCH. false restores continuous driving exactly as it was before this
 // file existed -- gate() becomes a pass-through and nothing else changes.
-inline constexpr bool kStopAndScan = true;
+inline constexpr bool kStopAndScan = tuning::autonomy::stop_and_scan;
 
 class StopAndScan {
 public:
@@ -69,21 +70,21 @@ public:
     // times the margin, where the pivot has three. So the straight burst is
     // where the robot is allowed to actually make progress, and shortening it
     // buys map quality that is not for sale.
-    static constexpr auto kTurnPulse = std::chrono::milliseconds(65);
-    static constexpr auto kDrivePulse = std::chrono::milliseconds(400);
+    static constexpr auto kTurnPulse = std::chrono::milliseconds(tuning::autonomy::turn_pulse_ms);
+    static constexpr auto kDrivePulse = std::chrono::milliseconds(tuning::autonomy::drive_pulse_ms);
 
     // How many revolutions to collect before moving again. Counted as scans SLAM
     // actually accepted, not as elapsed time: a revolution takes ~100 ms and the
     // lidar module publishes whatever it has when the period is up, so the first
     // scan to arrive after the wheels stop is still half smeared. Waiting for
     // whole accepted scans is the honest test that clean data landed.
-    static constexpr int kCleanScans = 3;
+    static constexpr int kCleanScans = tuning::autonomy::clean_scans;
     // A floor under the pause even if scans arrive suspiciously fast, and a
     // ceiling for the case SLAM is rejecting everything -- with nothing being
     // accepted the counter never moves, and without the ceiling the robot would
     // stand there forever waiting for a scan that is never going to come.
-    static constexpr auto kMinSettle = std::chrono::milliseconds(250);
-    static constexpr auto kMaxSettle = std::chrono::milliseconds(1500);
+    static constexpr auto kMinSettle = std::chrono::milliseconds(tuning::autonomy::min_settle_ms);
+    static constexpr auto kMaxSettle = std::chrono::milliseconds(tuning::autonomy::max_settle_ms);
 
     // One autonomy cycle. `wanted` is what the planner decided; the return value
     // is what to publish. `snapshot` is the latest SLAM revision -- SLAM

@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "systems/esp32/imu_telemetry.h"
+#include "tuning.h"
 
 namespace imu {
 
@@ -71,8 +72,8 @@ inline bool parseFusedHeading(std::string_view line, int32_t& centidegrees) noex
 
 using Clock = std::chrono::steady_clock;
 constexpr double kPi = 3.14159265358979323846;
-constexpr unsigned kMaxGapMs = 120;
-constexpr auto kMaxAge = std::chrono::milliseconds(200);
+constexpr unsigned kMaxGapMs = tuning::imu::max_gap_ms;
+constexpr auto kMaxAge = std::chrono::milliseconds(tuning::imu::max_age_ms);
 
 struct Heading {
     Clock::time_point stamp;
@@ -104,7 +105,7 @@ public:
         const double radians = centidegrees * (kPi / 18000.0);
         const bool same_stream = fused_ && stamp - updated_at_ <= std::chrono::milliseconds(kMaxGapMs);
         const double max_delta = std::chrono::duration<double>(stamp - updated_at_).count() *
-            (500.0 * kPi / 180.0) + 0.1;
+            (tuning::imu::fused_max_rate_deg_s * kPi / 180.0) + tuning::imu::fused_jump_margin_rad;
         if (!same_stream || std::abs(radians - angle_) > max_delta) ++segment_;
         fused_ = true;
         have_sample_ = false;
@@ -146,7 +147,7 @@ public:
 
 private:
     void trimHistory(Clock::time_point now) {
-        while (!history_.empty() && now - history_.front().stamp > std::chrono::seconds(2))
+        while (!history_.empty() && now - history_.front().stamp > std::chrono::seconds(tuning::imu::history_s))
             history_.pop_front();
     }
 
@@ -166,9 +167,10 @@ private:
             mag_time_.reset();
         } else {
             const double dt = elapsed_ms / 1000.0;
-            if (stamp - last_motion > std::chrono::seconds(1) &&
-                std::abs(rate) < 3.0 && std::abs(previous_rate_) < 3.0)
-                bias_ += -std::expm1(-dt / 2.0) * (rate - bias_);
+            if (stamp - last_motion > std::chrono::seconds(tuning::imu::bias_settle_s) &&
+                std::abs(rate) < tuning::imu::bias_stationary_rate_deg_s &&
+                std::abs(previous_rate_) < tuning::imu::bias_stationary_rate_deg_s)
+                bias_ += -std::expm1(-dt / tuning::imu::bias_time_s) * (rate - bias_);
             angle_ += ((previous_rate_ + rate) / 2.0 - bias_) * (kPi / 180.0) * dt;
         }
         correctMagneticHeading(sample, stamp, magnetic_reference_ut);
@@ -184,7 +186,8 @@ private:
         const double horizontal = std::hypot(static_cast<double>(m.x), m.y);
         const double strength = std::hypot(horizontal, m.z);
         const double reference = static_cast<double>(reference_ut) * 1000.0;
-        if (horizontal < reference * 0.15 || std::abs(strength - reference) > reference * 0.2)
+        if (horizontal < reference * tuning::imu::magnetic_min_horizontal_ratio ||
+            std::abs(strength - reference) > reference * tuning::imu::magnetic_strength_tolerance)
             return;
         // The fixed world field rotates in the opposite direction in chassis coordinates.
         const double magnetic_yaw = -std::atan2(static_cast<double>(m.y), m.x);
@@ -196,10 +199,12 @@ private:
         const double error = std::remainder(magnetic_yaw + *magnetic_offset_ - angle_, 2.0*kPi);
         const double dt = std::chrono::duration<double>(stamp - *mag_time_).count();
         mag_time_ = stamp;
-        if (std::abs(error) > 20.0 * kPi / 180.0) return;
+        if (std::abs(error) > tuning::imu::magnetic_heading_tolerance_deg * kPi / 180.0) return;
         // Slow nudges correct drift without making a magnetic spike steer the map.
-        const double correction = -std::expm1(-std::min(dt, 0.1) / 4.0) * error;
-        angle_ += std::clamp(correction, -2.0*kPi/180.0*dt, 2.0*kPi/180.0*dt);
+        const double correction = -std::expm1(-std::min(dt, tuning::imu::magnetic_max_step_s) /
+                                               tuning::imu::magnetic_time_s) * error;
+        const double limit = tuning::imu::magnetic_max_rate_deg_s * kPi / 180.0 * dt;
+        angle_ += std::clamp(correction, -limit, limit);
     }
 
     mutable std::mutex mutex_;

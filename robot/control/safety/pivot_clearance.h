@@ -1,13 +1,14 @@
 #pragma once
 
 #include "control/safety/footprint.h"
+#include "tuning.h"
 #include "systems/rpi/lidar/scan.h"
 
 // Angles are in radians, relative to the scan heading, positive to the left.
 // Check the rectangle through the requested angle and any motion while braking.
 inline bool pivotBlocked(const LaserScan& scan, const RobotFootprint& hull,
                          float from_rad, float to_rad, float margin_mm) {
-    constexpr float max_step_rad = 0.035f;  // 2 degrees
+    constexpr float max_step_rad = tuning::safety::pivot_step_rad;
     const int steps = std::max(1, static_cast<int>(
         std::ceil(std::abs(to_rad - from_rad) / max_step_rad)));
     const float step = (to_rad - from_rad) / steps;

@@ -36,6 +36,7 @@
 #include <vector>
 
 #include "control/auto/map_types.h"
+#include "tuning.h"
 #include "control/auto/path_follower.h"
 #include "control/auto/planner.h"
 #include "options.h"
@@ -56,12 +57,12 @@ public:
     //
     // In metres rather than cells so that changing the grid resolution does not
     // silently change what counts as worth exploring.
-    static constexpr float kMinRevealedArea = 0.06f;
+    static constexpr float kMinRevealedArea = tuning::explore::min_revealed_area_m2;
     // Stop measuring once this much has been found: past here it is plainly a
     // real place to go, and flooding an entire unexplored floor to learn that
     // would be wasted work. It also puts a ceiling on the score, so a group that
     // opens onto the whole outdoors cannot outbid every doorway in the building.
-    static constexpr float kRevealedCapArea = 0.75f;
+    static constexpr float kRevealedCapArea = tuning::explore::revealed_cap_area_m2;
     // There is deliberately NO minimum on the number of cells in a frontier
     // group, which is where this departs from the reference implementation.
     // Group size cannot tell a doorway from an artefact at 10 cm cells: once
@@ -73,11 +74,11 @@ public:
     // moment it was chosen, and exploring would spin in place picking targets
     // under the robot. Three is enough to guarantee the robot has to drive
     // somewhere to claim one.
-    static constexpr float kMinGoalTravelFactor = 3.0f;
+    static constexpr float kMinGoalTravelFactor = tuning::explore::min_goal_travel_factor;
     // How far from a frontier group centre to look for somewhere the robot can
     // actually stand. Has to cover the inflation radius, or every doorway looks
     // unreachable.
-    static constexpr int kGoalSearchCells = 12;
+    static constexpr int kGoalSearchCells = tuning::planner::goal_search_cells;
 
     // One cycle against the latest map. Returns what the robot should do now:
     // STOP when there is nowhere left to go, when the map is not trustworthy, or

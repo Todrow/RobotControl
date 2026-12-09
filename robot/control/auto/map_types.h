@@ -11,6 +11,8 @@
 #include <cstdint>
 #include <vector>
 
+#include "tuning.h"
+
 // Robot pose in the map frame: x forward-ish, y left, theta counter-clockwise
 // from the +x axis, radians. The map frame is fixed at wherever the robot was
 // when SLAM started, so at t=0 the pose is exactly zero.
@@ -54,8 +56,8 @@ public:
     // Everything downstream that cares about real distances is written in metres
     // and divided by this, so changing it does not silently rescale a threshold
     // someone tuned in cells.
-    static constexpr int kCells = 400;
-    static constexpr float kResolution = 0.10f;
+    static constexpr int kCells = tuning::map::cells;
+    static constexpr float kResolution = tuning::map::resolution_m;
 
     // Beyond these the cell counts as decided. Still asymmetric in the safe
     // direction -- one solid hit is enough to call something a wall, while free
@@ -67,13 +69,13 @@ public:
     // away from the robot and it kept finding somewhere unexplored right next to
     // itself. Free space has to be recognised at roughly the rate the robot
     // drives past it.
-    static constexpr int8_t kOccupiedAt = 12;
-    static constexpr int8_t kFreeAt = -12;
+    static constexpr int8_t kOccupiedAt = tuning::map::occupied_at;
+    static constexpr int8_t kFreeAt = tuning::map::free_at;
 
     // Per-observation evidence. A hit still counts for more than a miss, so a
     // thin wall seen edge-on is not erased by the beams passing beside it.
-    static constexpr int kHitDelta = 12;
-    static constexpr int kMissDelta = -6;
+    static constexpr int kHitDelta = tuning::map::hit_delta;
+    static constexpr int kMissDelta = tuning::map::miss_delta;
 
     OccupancyGrid() : logodds_(static_cast<size_t>(kCells) * kCells, 0) {}
 

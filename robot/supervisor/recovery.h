@@ -15,6 +15,7 @@
 #include <chrono>
 
 #include "protocol.h"
+#include "tuning.h"
 
 enum class RecoveryPhase { Idle, Paused, Reversing };
 
@@ -32,14 +33,14 @@ public:
 
     // Stay stopped this long before backing off, so a controller that comes
     // straight back never sees the robot move on its own.
-    static constexpr auto kPause = std::chrono::milliseconds(1000);
+    static constexpr auto kPause = std::chrono::milliseconds(tuning::recovery::pause_ms);
     // A deliberately short nudge: enough to unstick the hull, not enough to
     // drive anywhere.
-    static constexpr auto kReverseDuration = std::chrono::milliseconds(300);
-    static constexpr float kReverseSpeed = 0.20f;
+    static constexpr auto kReverseDuration = std::chrono::milliseconds(tuning::recovery::reverse_ms);
+    static constexpr float kReverseSpeed = tuning::recovery::reverse_speed;
     // The ESP32 stops the motors after esp32_uart::COMMAND_TIMEOUT_MS of
     // silence, so the reverse command has to be repeated while it runs.
-    static constexpr auto kHeartbeat = std::chrono::milliseconds(50);
+    static constexpr auto kHeartbeat = std::chrono::milliseconds(tuning::recovery::heartbeat_ms);
 
     bool active() const noexcept { return phase_ != RecoveryPhase::Idle; }
     bool reversing() const noexcept { return phase_ == RecoveryPhase::Reversing; }

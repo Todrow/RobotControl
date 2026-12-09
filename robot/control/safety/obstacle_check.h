@@ -6,6 +6,7 @@
 #include <cmath>
 
 #include "protocol.h"
+#include "tuning.h"
 #include "systems/rpi/lidar/lidar_distances.h"
 
 using SectorStatuses = std::array<proto::SectorStatus, proto::SECTOR_COUNT>;
@@ -17,8 +18,8 @@ using SectorSpeeds = std::array<float, proto::SECTOR_COUNT>;
 // Two thresholds, so three bands: [0, red) is Red, [red, yellow) is Yellow, and
 // anything further is Green. Tune on the real robot via the CLI, not by rebuilding.
 struct ObstacleThresholds {
-    float red_mm = 250.0f;
-    float yellow_mm = 300.0f;
+    float red_mm = tuning::safety::fixed_red_mm;
+    float yellow_mm = tuning::safety::fixed_yellow_mm;
 };
 
 inline bool validThresholds(const ObstacleThresholds& thresholds) noexcept {
@@ -29,12 +30,12 @@ inline bool validThresholds(const ObstacleThresholds& thresholds) noexcept {
 // Required gap = clearance + v * reaction_time + v^2 / (2 * deceleration).
 // The speed/deceleration defaults are provisional until measured on the floor.
 struct BrakingZone {
-    float red_base_mm = 100.0f;
-    float red_max_mm = 700.0f;
-    float yellow_margin_mm = 80.0f;
-    float lookahead_s = 0.40f;
-    float max_speed_mm_s = 500.0f;
-    float deceleration_mm_s2 = 600.0f;
+    float red_base_mm = tuning::safety::red_base_mm;
+    float red_max_mm = tuning::safety::red_max_mm;
+    float yellow_margin_mm = tuning::safety::yellow_margin_mm;
+    float lookahead_s = tuning::safety::lookahead_s;
+    float max_speed_mm_s = tuning::safety::max_speed_mm_s;
+    float deceleration_mm_s2 = tuning::safety::deceleration_mm_s2;
 };
 
 inline bool validBrakingZone(const BrakingZone& zone) noexcept {

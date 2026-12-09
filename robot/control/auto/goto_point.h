@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "control/auto/map_types.h"
+#include "tuning.h"
 #include "control/auto/path_follower.h"
 #include "control/auto/planner.h"
 #include "options.h"
@@ -35,7 +36,7 @@ public:
     // a few centimetres. Rather than refuse, the goal slides to the nearest cell
     // the robot could stand in -- up to this far away, after which the operator
     // plainly meant somewhere the robot cannot go.
-    static constexpr int kGoalSearchCells = 12;
+    static constexpr int kGoalSearchCells = tuning::planner::goal_search_cells;
 
     // The operator picked a new destination. Replaces whatever was being driven
     // to; there is no queue, because a second tap means "not there, here".

@@ -9,6 +9,7 @@
 #include <optional>
 
 #include "control/safety/drive_gate.h"
+#include "tuning.h"
 #include "control/safety/obstacle_check.h"
 #include "control/safety/straight_clearance.h"
 #include "systems/rpi/lidar/lidar_distances.h"
@@ -27,7 +28,8 @@ public:
                 const LaserScan* scan = nullptr, RobotFootprint hull = {}) {
         const float dt =
             have_prev_ ? std::chrono::duration<float>(stamp - prev_time_).count() : 0.0f;
-        const bool consecutive = have_prev_ && dt > 0.005f && dt < 1.5f;
+        const bool consecutive = have_prev_ && dt > tuning::safety::min_closing_interval_s &&
+                                 dt < tuning::safety::max_closing_interval_s;
         std::optional<StraightTravel> travel;
         if (scan) {
             travel.emplace();
@@ -174,8 +176,8 @@ private:
         // A pure pivot stays inside the same ring at every heading. Keep a
         // separate allowance for scrub and braking of an approaching object.
         // The allowance grows with the requested motor power.
-        constexpr float kPivotClearanceMm = 18.0f;
-        constexpr float kPivotSpeedAllowanceMm = 22.0f;
+        constexpr float kPivotClearanceMm = tuning::safety::pivot_clearance_mm;
+        constexpr float kPivotSpeedAllowanceMm = tuning::safety::pivot_speed_margin_mm;
         const float brake_mm = thresholdsFor(zone, turn_closing_).red_mm - zone.red_base_mm;
         const float red_mm = kPivotClearanceMm + kPivotSpeedAllowanceMm * speed + brake_mm;
         return {red_mm, red_mm + zone.yellow_margin_mm};
@@ -208,7 +210,7 @@ private:
     SectorSpeeds closing_{};
     // How much of a fresh derivative to trust each scan: lower is smoother but
     // lags a real approach; 0.4 keeps the response within a couple of scans.
-    static constexpr float kSpeedSmoothing = 0.4f;
+    static constexpr float kSpeedSmoothing = tuning::safety::closing_smoothing;
 
     mutable std::mutex mutex_;
     SectorStatuses statuses_ = unknownStatuses();

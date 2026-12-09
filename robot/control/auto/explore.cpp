@@ -1,4 +1,5 @@
 #include "control/auto/explore.h"
+#include "tuning.h"
 
 #include <algorithm>
 #include <cmath>
@@ -173,7 +174,7 @@ bool Explorer::planPath(const MapSnapshot& snapshot) {
             const int node = planner::CostGrid::node(gx, gy);
             if (field_.reached(node) && stillWorthGoing(node) &&
                 field_.travel(node) > options_.goal_tolerance_m &&
-                field_.travel(node) > 0.5f * goal_distance_at_choice_)
+                field_.travel(node) > tuning::explore::goal_progress_ratio * goal_distance_at_choice_)
                 goal = node;
         }
     }

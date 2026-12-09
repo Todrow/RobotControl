@@ -5,6 +5,7 @@
 #include <cmath>
 
 #include "control/auto/map_types.h"
+#include "tuning.h"
 #include "protocol.h"
 
 class Inspection {
@@ -12,7 +13,7 @@ public:
     using Clock = std::chrono::steady_clock;
     enum class Phase { Outbound, Settling, Measure, Turn, Home, Done };
     void start(const Pose2D& pose, Clock::time_point now, float distance_m,
-               float home_tolerance_m = .08f) {
+               float home_tolerance_m = tuning::inspection::home_tolerance_m) {
         origin_ = pose;
         phase_ = Phase::Outbound;
         since_ = now;
@@ -25,7 +26,8 @@ public:
     bool finished() const { return phase_ == Phase::Done; }
     bool measurementFailed() const { return measurement_failed_; }
     static std::chrono::seconds outboundBudget(float distance_m) {
-        return std::chrono::seconds(std::max(20, static_cast<int>(std::ceil(25 * distance_m))));
+        return std::chrono::seconds(std::max(tuning::inspection::min_outbound_s,
+            static_cast<int>(std::ceil(tuning::inspection::outbound_s_per_m * distance_m))));
     }
 
     // A blocked outbound direction triggers a stationary measurement early.
@@ -42,11 +44,14 @@ public:
             return steer(wrap(origin_.theta-pose.theta), speed);
         }
         if (phase_ == Phase::Settling) {
-            if (now-since_ >= std::chrono::seconds(1)) { phase_ = Phase::Measure; since_ = now; }
+            if (now-since_ >= std::chrono::seconds(tuning::inspection::settle_s)) {
+                phase_ = Phase::Measure;
+                since_ = now;
+            }
             return stop();
         }
         if (phase_ == Phase::Measure) {
-            if (measured || now-since_ >= std::chrono::seconds(5)) {
+            if (measured || now-since_ >= std::chrono::seconds(tuning::inspection::measurement_s)) {
                 measurement_failed_ = !measured;
                 phase_ = Phase::Turn; since_ = now;
             }
@@ -54,7 +59,7 @@ public:
         }
         if (phase_ == Phase::Turn) {
             const float error = wrap(origin_.theta + kPi-pose.theta);
-            if (std::fabs(error) > .15f)
+            if (std::fabs(error) > tuning::inspection::home_heading_rad)
                 return {error > 0 ? proto::Direction::LEFT : proto::Direction::RIGHT, speed};
             phase_ = Phase::Home;
         }
@@ -70,14 +75,14 @@ private:
     static float wrap(float a) { return std::remainder(a, 2*kPi); }
     static proto::DriveCommand stop() { return {proto::Direction::STOP, 0}; }
     static proto::DriveCommand steer(float e, float speed) {
-        if (std::fabs(e) > .3f) return {e > 0 ? proto::Direction::LEFT : proto::Direction::RIGHT, speed};
-        if (std::fabs(e) > .10f) return {e > 0 ? proto::Direction::FORWARD_LEFT : proto::Direction::FORWARD_RIGHT, speed};
+        if (std::fabs(e) > tuning::inspection::pivot_rad) return {e > 0 ? proto::Direction::LEFT : proto::Direction::RIGHT, speed};
+        if (std::fabs(e) > tuning::inspection::arc_rad) return {e > 0 ? proto::Direction::FORWARD_LEFT : proto::Direction::FORWARD_RIGHT, speed};
         return {proto::Direction::FORWARD, speed};
     }
     Pose2D origin_;
     Phase phase_ = Phase::Done;
     Clock::time_point since_{};
-    float distance_m_ = .5f;
-    float home_tolerance_m_ = .08f;
+    float distance_m_ = tuning::inspection::distance_m;
+    float home_tolerance_m_ = tuning::inspection::home_tolerance_m;
     bool measurement_failed_ = false;
 };

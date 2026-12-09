@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "systems/rpi/lidar/lidar_distances.h"
+#include "tuning.h"
 #include "systems/rpi/lidar/scan.h"
 #include "control/safety/footprint.h"
 
@@ -52,7 +53,8 @@ Result convert(const Points& points, float clamp_mm, float offset, bool mirror,
     nearest.fill(clamp_mm);
     out.scan.points.reserve(points.size());
     for (const auto& p : points) {
-        if (!std::isfinite(p.angle) || p.distance < 30 || p.distance > 12000 ||
+        if (!std::isfinite(p.angle) || p.distance < tuning::lidar::scan_min_range_mm ||
+            p.distance > tuning::lidar::scan_max_range_mm ||
             p.intensity == 0) continue;
         const float angle = robotAngle(p.angle, offset, mirror);
         const float shifted = std::fmod(angle + 30.0f, 360.0f);
@@ -72,7 +74,7 @@ Result convert(const Points& points, float clamp_mm, float offset, bool mirror,
         unsigned bits = coverage[s];
         int bins = 0;
         while (bits) { bins += static_cast<int>(bits & 1u); bits >>= 1u; }
-        values[s] = bins >= 4 ? nearest[s] : proto::UNKNOWN_TELEMETRY_VALUE;
+        values[s] = bins >= tuning::lidar::min_covered_bins ? nearest[s] : proto::UNKNOWN_TELEMETRY_VALUE;
     }
     out.distances = {values[0], values[1], values[2], values[3], values[4], values[5]};
     for (int s = 0; s < proto::SECTOR_COUNT; ++s)

@@ -1,0 +1,12 @@
+[Unit]
+Description=Read RobotControl build status
+
+[Service]
+Type=exec
+User=@ROBOT_USER@
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+ExecStart=/bin/sh -c 'cat /var/lib/robotcontrol/update-status 2>/dev/null || echo unknown'
+RuntimeMaxSec=3s
+NoNewPrivileges=yes

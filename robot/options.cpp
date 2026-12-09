@@ -5,69 +5,103 @@
 #include "options.h"
 
 #include "control/auto/planner.h"
+#include "tuning.h"
 
 #include <charconv>
+#include <cmath>
 #include <cstdio>
 #include <string>
 
 void printUsage(const char* executable) {
+    const RobotOptions defaults;
     std::printf(
         "Usage: %s [options]\n"
-        "  --command-port PORT    TCP command listener (default 5001)\n"
-        "  --telemetry-port PORT  TCP system telemetry listener (default 5002)\n"
-        "  --video-port PORT      RTP/H264 UDP destination port (default 5003)\n"
-        "  --map-port PORT        TCP map + autonomy channel (default 5004)\n"
+        "  --command-port PORT    TCP command listener (default %d)\n"
+        "  --telemetry-port PORT  TCP system telemetry listener (default %d)\n"
+        "  --video-port PORT      RTP/H264 UDP destination port (default %d)\n"
+        "  --map-port PORT        TCP map + autonomy channel (default %d)\n"
         "  --video-host IPV4      Fixed Windows receiver; default: active command peer\n"
         "  --video-source SOURCE camera | test | none (default camera)\n"
-        "  --camera INDEX        Camera index from rpicam-hello (0..255; default 0)\n"
-        "  --width PIXELS        Even width, 16..1920 (default 1280)\n"
-        "  --height PIXELS       Even height, 16..1080 (default 720)\n"
-        "  --fps FPS             Frame rate, 1..30 (default 30)\n"
-        "  --bitrate BITS         H264 bitrate, 100000..25000000 (default 4000000)\n"
+        "  --camera INDEX        Camera index from rpicam-hello (0..255; default %d)\n"
+        "  --width PIXELS        Even width, 16..1920 (default %d)\n"
+        "  --height PIXELS       Even height, 16..1080 (default %d)\n"
+        "  --fps FPS             Frame rate, 1..30 (default %d)\n"
+        "  --bitrate BITS         H264 bitrate, 100000..25000000 (default %d)\n"
         "  --drive-uart          Enable Linux UART wheel commands to ESP32\n"
-        "  --drive-uart-device P UART device (default /dev/serial0)\n"
-        "  --drive-uart-baud N   9600|19200|38400|57600|115200|230400 (default 115200)\n"
-        "  --imu-uart            Read optional raw IMU or fused ESP32 heading over drive UART\n"
+        "  --drive-uart-device P UART device (default %s)\n"
+        "  --drive-uart-baud N   9600|19200|38400|57600|115200|230400 (default %d)\n"
+        "  --imu-uart            Read optional raw IMU or fused ESP32 heading over drive UART\n",
+        executable,
+        defaults.command_port,
+        defaults.telemetry_port,
+        defaults.video_port,
+        defaults.map_port,
+        defaults.camera_index,
+        defaults.width,
+        defaults.height,
+        defaults.framerate,
+        defaults.bitrate,
+        defaults.drive_uart.device.c_str(),
+        defaults.drive_uart.baud);
+    std::printf(
         "  --lidar-source SOURCE real | sim | none (default real: the STL-19P lidar)\n"
-        "  --inspection-distance-cm CM  Outbound inspection distance (10..300; default 50)\n"
+        "  --inspection-distance-cm CM  Outbound inspection distance (10..300; default %.0f)\n"
         "  --simulate-light      Test measurement, only permitted with simulated lidar\n"
         "  --lidar-device PATH   Exact port, e.g. /dev/serial/by-id/... or COM5; default discover\n"
         "  --lidar-front-offset DEG  Sensor clockwise angle of robot front (-359..359)\n"
         "  --lidar-mirror        Reverse sensor angular direction\n"
-        "  --stop-clearance MM   Minimum hull-to-wall gap, 100..1000 (default 100)\n"
-        "  --obstacle-deceleration MMPS2  Measured minimum braking deceleration (default 600)\n"
-        "  --lidar-period MS     Sector publish period, 10..1000 (default 100)\n"
-        "  --lidar-max-age MS    Samples older than this read as Unknown (default 250)\n"
-        "  --lidar-sector-range MM  Far clamp on sector distance; must exceed the red zone, 200..12000 (default 1500)\n"
-        "  --obstacle-red MM     Hull clearance at rest; grows with speed, 10..10000 (default 100)\n"
-        "  --obstacle-red-max MM Ceiling the speed-scaled red zone never exceeds, 10..10000 (default 700)\n"
-        "  --obstacle-yellow-margin MM  Yellow band width above the red zone, 10..10000 (default 80)\n"
-        "  --obstacle-lookahead MS  Seconds of closing motion kept as margin, in ms, 0..5000 (default 400)\n"
-        "  --obstacle-max-speed MMPS  Wheel speed at full throttle, for the commanded-speed floor, 50..5000 (default 500)\n"
+        "  --stop-clearance MM   Minimum hull-to-wall gap, 100..1000 (default %d)\n"
+        "  --obstacle-deceleration MMPS2  Measured minimum braking deceleration (default %.0f)\n"
+        "  --lidar-period MS     Sector publish period, 10..1000 (default %d)\n"
+        "  --lidar-max-age MS    Samples older than this read as Unknown (default %d)\n"
+        "  --lidar-sector-range MM  Far clamp on sector distance; must exceed the red zone, 200..12000 (default %d)\n"
+        "  --obstacle-red MM     Hull clearance at rest; grows with speed, 10..10000 (default %.0f)\n"
+        "  --obstacle-red-max MM Ceiling the speed-scaled red zone never exceeds, 10..10000 (default %.0f)\n"
+        "  --obstacle-yellow-margin MM  Yellow band width above the red zone, 10..10000 (default %.0f)\n"
+        "  --obstacle-lookahead MS  Seconds of closing motion kept as margin, in ms, 0..5000 (default %.0f)\n"
+        "  --obstacle-max-speed MMPS  Wheel speed at full throttle, for the commanded-speed floor, 50..5000 (default %.0f)\n"
         "  --obstacle-no-enforce Report Red sectors only; do not block drive commands\n"
         "  --no-slam             Do not build a map; disables exploring\n"
-        "  --slam-min-score PCT  Match below this percent is rejected, 5..90 (default 22)\n"
-        "  --explore-speed PCT   Autonomous drive speed, 5..100 (default 31)\n"
-        "  --robot-front-mm MM   Lidar to front hull (default 65)\n"
-        "  --robot-back-mm MM    Lidar to rear hull (default 135)\n"
-        "  --robot-half-width-mm MM  Lidar to either side (default 114)\n"
+        "  --slam-min-score PCT  Match below this percent is rejected, 5..90 (default %.0f)\n"
+        "  --explore-speed PCT   Autonomous drive speed, 5..100 (default %.0f)\n"
+        "  --robot-front-mm MM   Lidar to front hull (default %.0f)\n"
+        "  --robot-back-mm MM    Lidar to rear hull (default %.0f)\n"
+        "  --robot-half-width-mm MM  Lidar to either side (default %.0f)\n"
         "  --robot-radius CM     Enclosing radius including corners, 5..100 (optional larger planning radius)\n"
-        "  --obstacle-margin CM  Clear air kept beyond the hull when routing, 5..100 (default 10)\n"
+        "  --obstacle-margin CM  Clear air kept beyond the hull when routing, 5..100 (default %.0f)\n",
+        defaults.inspection_distance_m * 100.0,
+        defaults.lidar.stop_clearance_mm,
+        static_cast<double>(defaults.lidar.zone.deceleration_mm_s2),
+        defaults.lidar.period_ms,
+        defaults.lidar.max_age_ms,
+        defaults.lidar.sector_range_mm,
+        static_cast<double>(defaults.lidar.zone.red_base_mm),
+        static_cast<double>(defaults.lidar.zone.red_max_mm),
+        static_cast<double>(defaults.lidar.zone.yellow_margin_mm),
+        defaults.lidar.zone.lookahead_s * 1000.0,
+        static_cast<double>(defaults.lidar.zone.max_speed_mm_s),
+        defaults.slam.min_score * 100.0,
+        defaults.autonomy.speed * 100.0,
+        defaults.lidar.footprint.front_m * 1000.0,
+        defaults.lidar.footprint.back_m * 1000.0,
+        defaults.lidar.footprint.half_width_m * 1000.0,
+        defaults.autonomy.obstacle_margin_m * 100.0);
+    std::printf(
         "  --servos              Enable Linux hardware PWM camera servos\n"
         "  --servo-pwm-chip PATH  /sys/class/pwm/pwmchipN; default: auto-detect Pi 4 PWM0\n"
-        "  --pitch-channel N     PWM channel 0 or 1 (default 0: BCM12, physical pin 32)\n"
-        "  --yaw-channel N       PWM channel 0 or 1 (default 1: BCM13, physical pin 33)\n"
-        "  --pitch-min-us US      Pitch negative endpoint (default 500)\n"
-        "  --pitch-center-us US   Pitch neutral pulse (default 1500)\n"
-        "  --pitch-max-us US      Pitch positive endpoint (default 2500)\n"
-        "  --yaw-min-us US        Yaw negative endpoint (default 500)\n"
-        "  --yaw-center-us US     Yaw neutral pulse (default 1500)\n"
-        "  --yaw-max-us US        Yaw positive endpoint (default 2500)\n"
+        "  --pitch-channel N     PWM channel 0 or 1 (default %d)\n"
+        "  --yaw-channel N       PWM channel 0 or 1 (default %d)\n"
+        "  --pitch-min-us US      Pitch negative endpoint (default %d)\n"
+        "  --pitch-center-us US   Pitch neutral pulse (default %d)\n"
+        "  --pitch-max-us US      Pitch positive endpoint (default %d)\n"
+        "  --yaw-min-us US        Yaw negative endpoint (default %d)\n"
+        "  --yaw-center-us US     Yaw neutral pulse (default %d)\n"
+        "  --yaw-max-us US        Yaw positive endpoint (default %d)\n"
         "  --pitch-invert         Reverse pitch movement\n"
         "  --yaw-invert           Reverse yaw movement\n"
         "  --log-dir PATH        Black-box log directory; default /mnt/blackbox when it is\n"
         "                        mounted, otherwise ~/Documents/RobotControl\n"
-        "  --log-max-mb MB       Delete the oldest log segments beyond this, 0 = never (default 1024)\n"
+        "  --log-max-mb MB       Delete the oldest log segments beyond this, 0 = never (default %d)\n"
         "  --help                 Show this help\n"
         "Wheel UART requires --drive-uart: R:<percent>%%|L:<percent>%% followed by LF.\n"
         "Signed power: -100..100; LEFT/RIGHT pivot in place. UART: 8N1, no flow control.\n"
@@ -75,11 +109,18 @@ void printUsage(const char* executable) {
         "Lidar sectors: forward, forward-right, back-right, back, back-left, forward-left.\n"
         "Lidar: Unknown/stale sectors block motion; pivots check all six sectors.\n"
         "The stopping envelope includes hull radius, clearance, reaction and braking.\n"
-        "Hull defaults: front 65, rear 130, sides 115 mm from the lidar.\n"
         "Servo pulse limits: 500 <= min < center < max <= 2500 microseconds; 50 Hz.\n"
         "Telemetry: Linux CPU/battery sensors, applied PWM camera setpoint; NaN if unavailable.\n"
         "Camera: rpicam-vid on Raspberry Pi; ksvideosrc on Windows.\n",
-        executable);
+        defaults.servos.pitch.channel,
+        defaults.servos.yaw.channel,
+        defaults.servos.pitch.min_us,
+        defaults.servos.pitch.center_us,
+        defaults.servos.pitch.max_us,
+        defaults.servos.yaw.min_us,
+        defaults.servos.yaw.center_us,
+        defaults.servos.yaw.max_us,
+        defaults.log_max_mb);
 }
 
 // Local to the parser: every numeric option shares one range check.
@@ -307,11 +348,12 @@ bool parseOptions(int argc, char* argv[], RobotOptions& options) {
         options.lidar.footprint.radiusM());
     auto& zone = options.lidar.zone;
     if (options.drive_uart.enabled)
-        options.slam.max_translation_speed_mps = zone.max_speed_mm_s * 1.5f / 1000.0f;
+        options.slam.max_translation_speed_mps =
+            zone.max_speed_mm_s * tuning::slam::hardware_speed_factor / 1000.0f;
     zone.red_base_mm = std::max(zone.red_base_mm,
         static_cast<float>(options.lidar.stop_clearance_mm));
     zone.lookahead_s = std::max(zone.lookahead_s,
-        static_cast<float>(options.lidar.max_age_ms) / 1000.0f + 0.15f);
+        static_cast<float>(options.lidar.max_age_ms) / 1000.0f + tuning::safety::reaction_margin_s);
     // A clamp may not conceal an insufficient stopping distance at full speed.
     const float required = zone.red_base_mm + zone.lookahead_s * zone.max_speed_mm_s +
         zone.max_speed_mm_s * zone.max_speed_mm_s / (2.0f * zone.deceleration_mm_s2);
@@ -320,10 +362,10 @@ bool parseOptions(int argc, char* argv[], RobotOptions& options) {
             "--lidar-sector-range >= red-max + yellow-margin.\n", std::ceil(required));
         return false;
     }
-    // Route outside the stopping envelope plus one cell for quantisation.
+    // Route outside the stopping envelope with an allowance for grid quantisation.
     const float red_m = thresholdsFor(zone, options.autonomy.speed * zone.max_speed_mm_s).red_mm / 1000.0f;
     options.autonomy.obstacle_margin_m = std::max(options.autonomy.obstacle_margin_m,
-        red_m + OccupancyGrid::kResolution);
+        red_m + tuning::planner::inflation_extra_cells * OccupancyGrid::kResolution);
     if (options.servos.pitch.channel == options.servos.yaw.channel) {
         std::fprintf(stderr, "Pitch and yaw must use different PWM channels\n");
         return false;

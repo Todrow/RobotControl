@@ -1,9 +1,10 @@
 #pragma once
 
 #include "state.h"
+#include "tuning.h"
 #include "systems/rpi/lidar/lidar_config.h"
 
-constexpr int kSonarStopMm = 100;
+constexpr int kSonarStopMm = tuning::safety::sonar_stop_mm;
 
 inline DriveClearance motionClearance(const RobotState& state, const LidarOptions& options,
                                       const proto::DriveCommand& command, float extra_mm = 0) {
