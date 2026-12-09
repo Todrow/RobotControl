@@ -50,6 +50,7 @@ int main(int argc, char** argv) {
         fixture = lidar_processing::convert(rays, 1500, 0, false, options.lidar.footprint);
     }
     bool light_reported = false;
+<<<<<<< HEAD
     bool imu_reported = false;
     bool fused_reported = false;
     bool fused_stale_reported = false;
@@ -63,6 +64,21 @@ int main(int argc, char** argv) {
             } else if (samples.empty() && fused_reported && !fused_stale_reported) {
                 std::printf("IMU_STALE\n");
                 fused_stale_reported = true;
+=======
+    bool imu_reported = false, imu_stale_reported = false;
+    float last_imu = 0;
+    while (state.running.load() && !stopping) {
+        const auto now = std::chrono::steady_clock::now();
+        if (scenario == "imu") {
+            const auto heading = state.imu.yawHeadingDeg(std::chrono::milliseconds(500));
+            if (heading && (!imu_reported || *heading != last_imu)) {
+                std::printf("IMU_RECORDED deg=%.2f\n", *heading);
+                last_imu = *heading;
+                imu_reported = true;
+            } else if (!heading && imu_reported && !imu_stale_reported) {
+                std::printf("IMU_STALE\n");
+                imu_stale_reported = true;
+>>>>>>> 83e0f508e420d5c74ee1934e438311970873de7f
             }
         }
         if (!light_reported && state.measurement_completed.load() == 1) {

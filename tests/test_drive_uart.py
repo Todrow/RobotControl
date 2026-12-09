@@ -152,4 +152,17 @@ class DriveUartTests(unittest.TestCase):
         self.launch();self.client.sendall(command(1,.5));self.expect(b'R:50%|L:50%\n')
         self.process.send_signal(signal.SIGTERM);self.expect(STOP)
         self.assertEqual(self.process.wait(timeout=3),0)
+    def test_imu_and_light_lines_coexist_and_heading_expires(self):
+        self.launch('imu');self.client.sendall(command(0,0))
+        # A signed, unwrapped heading, fragmented across UART reads.
+        os.write(self.master,b'LIGHT:1024|MV:1234\nG:-450')
+        time.sleep(.02)
+        os.write(self.master,b'25\n')
+        deadline=time.monotonic()+2
+        while time.monotonic()<deadline:
+            log=os.pread(self.log.fileno(),65536,0)
+            if all(x in log for x in (b'IMU_RECORDED deg=-450.25',
+                    b'LIGHT_RECORDED raw=1024 mv=1234',b'IMU_STALE')):return
+            time.sleep(.02)
+        self.fail('UART must preserve both sensors and expire missing IMU samples')
 if __name__=='__main__':unittest.main(verbosity=2)

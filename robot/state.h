@@ -66,6 +66,44 @@ private:
     LaserScan scan_;
 };
 
+<<<<<<< HEAD
+=======
+// Latest fused MPU/compass yaw heading off the ESP32, single most-recent sample. The
+// control loop parses it from the same UART line that carries drive commands
+// (DriveController::takeYawHeadingDeg) and drops it here; the SLAM thread
+// reads it once per revolution to seed the rotation search -- see
+// control/auto/slam.cpp. There is deliberately no history: SLAM only ever
+// needs "the latest we know", and it keeps its own baseline to difference
+// against between one accepted scan and the next.
+class ImuState {
+public:
+    using Clock = std::chrono::steady_clock;
+
+    // Written only by the control loop thread.
+    void publish(float yaw_heading_deg) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        yaw_heading_deg_ = yaw_heading_deg;
+        updated_at_ = Clock::now();
+        have_sample_ = true;
+    }
+
+    // Empty if the ESP32 has never reported a heading, or has gone quiet for
+    // longer than max_age -- a stale reading would seed SLAM with a rotation
+    // the robot never actually made.
+    std::optional<float> yawHeadingDeg(std::chrono::milliseconds max_age) const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!have_sample_ || Clock::now() - updated_at_ > max_age) return std::nullopt;
+        return yaw_heading_deg_;
+    }
+
+private:
+    mutable std::mutex mutex_;
+    float yaw_heading_deg_ = 0.0f;
+    Clock::time_point updated_at_{};
+    bool have_sample_ = false;
+};
+
+>>>>>>> 83e0f508e420d5c74ee1934e438311970873de7f
 // What SLAM knows. Published as an immutable snapshot behind a shared_ptr: the
 // grid is 160 KB, and copying that under a lock on every planner cycle would
 // stall SLAM for no reason. A reader takes the pointer in nanoseconds and then

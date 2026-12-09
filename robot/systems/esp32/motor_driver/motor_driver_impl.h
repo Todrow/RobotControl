@@ -3,19 +3,27 @@
 /* ESP32-C3: two bidirectional ESCs. Sensors are enabled independently at build time.
  * UART1 RX20/TX21, 115200 8N1; commands R:<-100..100>%|L:<-100..100>% + LF.
  * LIGHT:<raw 0..4095>|MV:<millivolts> is sent every 100 ms.
+<<<<<<< HEAD
  * MPU6500 relative heading: G:<centidegrees>, a separate line.
+=======
+ * MPU6500 + QMC5883P through MPU bypass: G:<centidegrees>, a separate line.
+>>>>>>> 83e0f508e420d5c74ee1934e438311970873de7f
  * Missing/stale IMU emits no G. No wheel encoders are fitted.
  * Light sensor documentation: https://wiki.amperka.ru/продукты:troyka-light-sensor
  * ADC API: https://docs.espressif.com/projects/arduino-esp32/en/latest/api/adc.html
  */
 #include <Arduino.h>
 #include <esp_arduino_version.h>
+<<<<<<< HEAD
 #ifdef ROBOT_ENABLE_MPU
 #include "mpu_imu.h"
 #endif
 #if defined(ROBOT_ENABLE_GYRO_STEERING) && !defined(ROBOT_ENABLE_MPU)
 #error "ROBOT_ENABLE_GYRO_STEERING requires ROBOT_ENABLE_MPU"
 #endif
+=======
+#include "imu_compass.h"
+>>>>>>> 83e0f508e420d5c74ee1934e438311970873de7f
 const int UART_RX_PIN = 20;
 const int UART_TX_PIN = 21;
 const uint32_t UART_BAUD = 115200;
@@ -74,6 +82,7 @@ size_t rxLength = 0;
 bool commandActive = false, discardLine = false;
 constexpr int PWM_BITS = 14;
 constexpr int RIGHT_CHANNEL = 0, LEFT_CHANNEL = 1;
+<<<<<<< HEAD
 #ifdef ROBOT_ENABLE_MPU
 robot_imu::MpuImu imu;
 bool diagnostics = false;
@@ -84,6 +93,14 @@ robot_imu::YawControl yawControl;
 // Motor-channel correction sign; independent of the sensor axis mapping.
 constexpr int YAW_SIGN = 1;
 #endif
+=======
+robot_imu::ImuCompass imu;
+robot_imu::YawControl yawControl;
+// Motor-channel correction sign; independent of the sensor axis mapping.
+constexpr int YAW_SIGN = 1;
+bool calibrationLock = false, diagnostics = false;
+uint32_t lastDiagnosticMs = 0;
+>>>>>>> 83e0f508e420d5c74ee1934e438311970873de7f
 
 int pulseFor(int percent, int direction, int trim, int gain, int correctionUs) {
   if (percent == 0) return PWM_NEUTRAL;
@@ -105,20 +122,29 @@ void writePulse(int channel, int micros) {
 #endif
 }
 void applyPulses() {
+<<<<<<< HEAD
 #ifdef ROBOT_ENABLE_GYRO_STEERING
   const int s = lastRightPercent >= 0 ? 1 : -1;
   const int half = yawControl.correction / 2 * s * YAW_SIGN;
 #else
   constexpr int half = 0;
 #endif
+=======
+  const int s = lastRightPercent >= 0 ? 1 : -1;
+  const int half = yawControl.correction / 2 * s * YAW_SIGN;
+>>>>>>> 83e0f508e420d5c74ee1934e438311970873de7f
   writePulse(RIGHT_CHANNEL, pulseFor(lastRightPercent, RIGHT_DIRECTION, RIGHT_TRIM_US, RIGHT_GAIN_PERMILLE, -half));
   writePulse(LEFT_CHANNEL, pulseFor(lastLeftPercent, LEFT_DIRECTION, LEFT_TRIM_US, LEFT_GAIN_PERMILLE, half));
 }
 void stopMotors() {
   lastRightPercent = lastLeftPercent = 0;
+<<<<<<< HEAD
 #ifdef ROBOT_ENABLE_GYRO_STEERING
   yawControl.command(0, 0);
 #endif
+=======
+  yawControl.command(0, 0);
+>>>>>>> 83e0f508e420d5c74ee1934e438311970873de7f
   applyPulses();
 }
 bool parsePercent(const char *&cursor, int &percent) {
@@ -158,14 +184,18 @@ void receiveByte(char ch) {
       int right = 0;
       int left = 0;
       // Оба двигателя меняются только после проверки всей строки.
-      if (parseCommand(rxLine, right, left)) {
+      if (!calibrationLock && parseCommand(rxLine, right, left)) {
         lastRightPercent = SWAP_RIGHT_LEFT ? left : right;
         lastLeftPercent = SWAP_RIGHT_LEFT ? right : left;
         lastCommandMs = millis();
         commandActive = true;
+<<<<<<< HEAD
 #ifdef ROBOT_ENABLE_GYRO_STEERING
         yawControl.command(lastRightPercent, lastLeftPercent);
 #endif
+=======
+        yawControl.command(lastRightPercent, lastLeftPercent);
+>>>>>>> 83e0f508e420d5c74ee1934e438311970873de7f
         applyPulses();
       }
     }
@@ -204,9 +234,13 @@ void setup() {
   analogSetPinAttenuation(LIGHT_PIN, ADC_11db);
 #endif
   delay(3000); // ESC arming in neutral; commands are not buffered during arming.
+<<<<<<< HEAD
 #ifdef ROBOT_ENABLE_MPU
   imu.begin(); // stationary calibration, motors still neutral, UART not yet open
 #endif
+=======
+  imu.begin(); // stationary calibration, motors still neutral, UART not yet open
+>>>>>>> 83e0f508e420d5c74ee1934e438311970873de7f
   Serial1.begin(UART_BAUD, SERIAL_8N1, UART_RX_PIN, UART_TX_PIN);
 }
 void checkCommandTimeout() {
@@ -217,9 +251,25 @@ void checkCommandTimeout() {
 void loop() {
   const uint32_t now = millis();
   checkCommandTimeout();
+<<<<<<< HEAD
 #ifdef ROBOT_ENABLE_MPU
   for (int i = 0; i < 16 && Serial.available() > 0; ++i) {
     if (Serial.read() == 'm') diagnostics = !diagnostics;
+=======
+  for (int i = 0; i < 16 && Serial.available() > 0; ++i) {
+    const int ch = Serial.read();
+    if (ch == 'c') {
+      stopMotors(); commandActive = false; calibrationLock = true;
+      rxLength = 0; discardLine = true;
+      imu.startCalibration();
+      Serial.println("Motors locked until USB 'a' AFTER calibration");
+    } else if (ch == 'a' && calibrationLock && !imu.calibrating()) {
+      // Discard the partial command that may have arrived during calibration.
+      rxLength = 0; discardLine = true;
+      calibrationLock = false;
+      Serial.println("Motor lock released; waiting for fresh UART command");
+    } else if (ch == 'm') diagnostics = !diagnostics;
+>>>>>>> 83e0f508e420d5c74ee1934e438311970873de7f
   }
 #endif
   if (rxLength && static_cast<uint32_t>(now-lastByteMs) >= COMMAND_TIMEOUT_MS) {
@@ -229,6 +279,7 @@ void loop() {
     const int ch = Serial1.read();
     if (ch >= 0) receiveByte(static_cast<char>(ch));
   }
+<<<<<<< HEAD
 #ifdef ROBOT_ENABLE_MPU
   const bool driveNeutral = lastRightPercent == 0 && lastLeftPercent == 0;
 #ifdef ROBOT_ENABLE_GYRO_STEERING
@@ -239,15 +290,23 @@ void loop() {
   checkCommandTimeout(); // I2C failure must not extend an expired motor command
 #ifdef ROBOT_ENABLE_GYRO_STEERING
   if (!imu.fresh() || !commandActive) {
+=======
+  const bool sampled = imu.update();
+  checkCommandTimeout(); // I2C failure must not extend an expired motor command
+  if (!imu.fresh() || !commandActive || calibrationLock) {
+>>>>>>> 83e0f508e420d5c74ee1934e438311970873de7f
     yawControl.reset();
     if (commandActive) applyPulses();
   } else if (sampled) {
     yawControl.update(imu.filter.rate, imu.dt);
     applyPulses();
   }
+<<<<<<< HEAD
 #endif
 #endif
 #if defined(ROBOT_ENABLE_LIGHT) || defined(ROBOT_ENABLE_MPU)
+=======
+>>>>>>> 83e0f508e420d5c74ee1934e438311970873de7f
   if (static_cast<uint32_t>(now-lastReportMs) >= 100) {
     lastReportMs = now;
     char line[40];
@@ -258,15 +317,27 @@ void loop() {
         static_cast<unsigned long>(raw/8), static_cast<unsigned long>(mv/8));
     if (n > 0 && n < static_cast<int>(sizeof line) && Serial1.availableForWrite() >= n)
       Serial1.write(reinterpret_cast<const uint8_t*>(line), static_cast<size_t>(n));
+<<<<<<< HEAD
 #endif
 #ifdef ROBOT_ENABLE_MPU
     // Keep LIGHT intact: the Pi light parser requires a complete standalone line.
     if (imu.fresh()) {
+=======
+    // Keep LIGHT intact: the Pi light parser requires a complete standalone line.
+    if (imu.fresh() && !calibrationLock) {
+>>>>>>> 83e0f508e420d5c74ee1934e438311970873de7f
       const int g = snprintf(line, sizeof(line), "G:%.0f\n", static_cast<double>(imu.filter.heading)*100);
       if (g > 0 && g < static_cast<int>(sizeof(line)) && Serial1.availableForWrite() >= g)
         Serial1.write(reinterpret_cast<const uint8_t*>(line), g);
     }
+<<<<<<< HEAD
 #endif
+=======
+  }
+  if (diagnostics && static_cast<uint32_t>(now-lastDiagnosticMs) >= 200) {
+    lastDiagnosticMs = now;
+    imu.printDiagnostics();
+>>>>>>> 83e0f508e420d5c74ee1934e438311970873de7f
   }
 #endif
 #ifdef ROBOT_ENABLE_MPU

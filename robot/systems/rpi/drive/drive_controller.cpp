@@ -22,6 +22,28 @@
 
 namespace {
 
+<<<<<<< HEAD
+=======
+#if defined(__linux__)
+// Firmware maps MPU and compass axes into the robot's CCW-positive frame.
+// Keep this +1; configure mounting in imu_compass.h, not twice on both ends.
+constexpr float kImuYawSign = 1.0f;
+
+// Accepts standalone G:<centidegrees> and the legacy S:...|N:...|G:... line.
+// LIGHT is a separate line; missing MPU produces no G, allowing freshness expiry.
+bool parseYawField(const char* line, float& yaw_heading_deg) noexcept {
+    const char* marker = std::strstr(line, "G:");
+    if (marker == nullptr) return false;
+    const char* cursor = marker + 2;
+    char* end = nullptr;
+    const long centideg = std::strtol(cursor, &end, 10);
+    if (end == cursor) return false;
+    yaw_heading_deg = static_cast<float>(centideg) / 100.0f;
+    return true;
+}
+#endif
+
+>>>>>>> 83e0f508e420d5c74ee1934e438311970873de7f
 // Line length and percentage range come from the ESP32 contract, never from a
 // second copy of the numbers here: systems/esp32/uart_protocol.h is the one file
 // that both this driver and the firmware read.
