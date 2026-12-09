@@ -117,7 +117,7 @@ inline constexpr float goal_progress_ratio = 0.5f;          // Остаток п
 }
 
 namespace autonomy {
-inline constexpr float speed = 0.31f;                       // Мощность автономного движения, доля от полной.
+inline constexpr float speed = 0.25f;                       // Мощность автономного движения, доля от полной.
 inline constexpr int cycle_ms = 50;                         // Период обновления команды.
 inline constexpr int pose_max_age_ms = 500;                 // Допустимый возраст позы для движения.
 inline constexpr bool stop_and_scan = true;                 // Чередовать движение со сканированием на месте.
