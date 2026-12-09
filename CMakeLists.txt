@@ -57,8 +57,13 @@ if(BUILD_CONTROL)
 
     find_program(WINDEPLOYQT NAMES windeployqt windeployqt-qt6 HINTS "${Qt6_DIR}/../../../bin")
     if(WINDEPLOYQT)
+        if(MINGW)
+            set(control_runtime_option --compiler-runtime)
+        else()
+            set(control_runtime_option --no-compiler-runtime)
+        endif()
         add_custom_command(TARGET control POST_BUILD
-            COMMAND "${WINDEPLOYQT}" --no-translations --no-compiler-runtime
+            COMMAND "${WINDEPLOYQT}" --no-translations ${control_runtime_option}
                     "$<TARGET_FILE:control>"
             COMMENT "windeployqt")
     endif()
