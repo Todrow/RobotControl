@@ -47,7 +47,7 @@ inline constexpr int sonar_max_age_ms = 250;                // Допустим�
 }
 
 namespace map {
-inline constexpr int cells = 400;                           // Число клеток по стороне карты.
+inline constexpr int cells = 1000;                           // Число клеток по стороне карты.
 inline constexpr float resolution_m = 0.02f;                // Размер одной клетки.
 inline constexpr int occupied_at = 12;                      // Оценка, с которой клетка занята.
 inline constexpr int free_at = -12;                         // Оценка, с которой клетка свободна.
