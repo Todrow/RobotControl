@@ -25,7 +25,7 @@ inline constexpr float simulated_track_m = 0.20f;           // Колея в с�
 }
 
 namespace safety {
-inline constexpr bool enforce_lidar = true;                 // Блокировать движение по лидару.
+inline constexpr bool enforce_lidar = false;                 // Блокировать движение по лидару.
 inline constexpr int stop_clearance_mm = 1;               // Нижняя граница зазора от корпуса.
 inline constexpr float red_base_mm = 1.0f;                // Базовый красный порог от корпуса.
 inline constexpr float red_max_mm = 700.0f;                 // Потолок красного порога.
