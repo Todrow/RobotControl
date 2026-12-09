@@ -27,7 +27,7 @@ void CommandSender::loop() {
     auto next = clock::now();
 
     while (running_.load()) {
-        if (conn_.connected()) {
+        if (!muted_.load() && conn_.connected()) {
             const proto::DesiredState st = slot_.get();
             // On error the connection closes itself; the manager reconnects.
             conn_.sendAll(&st, sizeof(st));

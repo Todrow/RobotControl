@@ -1,0 +1,23 @@
+#VRML_SIM R2025a utf8
+
+PROTO MazeWall [
+  field SFVec3f translation 0 0 0.14
+  field SFVec3f size 1 0.045 0.28
+  field SFString name "wall"
+] {
+  Solid {
+    translation IS translation
+    name IS name
+    children [
+      Shape {
+        appearance PBRAppearance {
+          baseColor 0.40 0.43 0.46
+          roughness 0.88
+          metalness 0
+        }
+        geometry DEF WALL_BOX Box { size IS size }
+      }
+    ]
+    boundingObject USE WALL_BOX
+  }
+}

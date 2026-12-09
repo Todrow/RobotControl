@@ -49,16 +49,11 @@ public:
     void start(const QString& host, uint16_t port);
     void stop();
 
-    // Start one inspection or cancel autonomy. Starts are never replayed after
-    // a connection loss; cancellation may be retried safely.
-    void requestExplore(bool enabled);
+    // Starts are one-shot. An explicitly requested cancellation may be retried.
+    void requestStop();
+    void requestInspection(uint16_t distance_cm);
 
-    // Ask the robot to drive to one point on the map, in map-frame metres.
-    //
-    // Unlike the mode request this is NOT re-sent on reconnect. A mode is a
-    // standing wish; a tap is a thing the operator did at a moment, against a
-    // map that has moved on since. Re-firing it after the link came back would
-    // send the robot off to a place chosen minutes ago.
+    // Request a point in map-frame metres, valid for the current connection.
     void requestGoal(float x, float y);
 
     // Throw the map away and start mapping from where the robot is standing.
@@ -80,21 +75,22 @@ private:
     void loop();
     bool readFrame();
     void sendPendingRequests();
-    bool sendMode();
+    bool sendStop();
     bool sendGoal();
     bool sendReset();
     bool sendMeasurement();
+    bool sendInspection();
 
     TcpConnection conn_;
 
     std::mutex mtx_;
     std::string host_;
     uint16_t port_ = 0;
-    bool want_explore_ = false;
-    bool mode_pending_ = false;
+    bool stop_pending_ = false;
     bool goal_pending_ = false;
     bool reset_pending_ = false;
     bool measurement_pending_ = false;
+    uint16_t inspection_cm_ = 0;
     float goal_x_ = 0.0f;
     float goal_y_ = 0.0f;
 

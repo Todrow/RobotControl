@@ -31,9 +31,25 @@ void ConnectionManager::stop() {
     telemetry_rx_.stop();
     command_conn_.close();
     telemetry_conn_.close();
+    command_muted_.store(false);
+    reopen_command_.store(false);
+    sender_.setMuted(false);
     if (was_running) {
         emit commandStatusChanged(false);
         emit telemetryStatusChanged(false);
+    }
+}
+
+void ConnectionManager::muteCommands(bool mute) {
+    std::lock_guard<std::mutex> lock(mtx_);
+    if (mute) {
+        sender_.setMuted(true);
+        command_muted_.store(true);
+    } else {
+        // The robot may have closed its side after the watchdog. Establish
+        // a fresh connection before allowing queued command frames again.
+        command_muted_.store(false);
+        reopen_command_.store(true);
     }
 }
 
@@ -43,6 +59,14 @@ void ConnectionManager::loop() {
     auto next_try = std::chrono::steady_clock::now();
 
     while (running_.load()) {
+        if (reopen_command_.exchange(false)) {
+            command_conn_.close();
+            {
+                std::lock_guard<std::mutex> lock(mtx_);
+                if (!command_muted_.load() && !reopen_command_.load()) sender_.setMuted(false);
+            }
+            next_try = std::chrono::steady_clock::now();
+        }
         const auto attempt_start = std::chrono::steady_clock::now();
         if (attempt_start >= next_try) {
             std::string host;
@@ -53,7 +77,8 @@ void ConnectionManager::loop() {
                 cp = command_port_;
                 tp = telemetry_port_;
             }
-            if (!command_conn_.connected()) command_conn_.connectTo(host, cp, kConnectTimeoutMs);
+            if (!command_muted_.load() && !command_conn_.connected())
+                command_conn_.connectTo(host, cp, kConnectTimeoutMs);
             if (running_.load() && !telemetry_conn_.connected())
                 telemetry_conn_.connectTo(host, tp, kConnectTimeoutMs);
             // Cadence counted from the start of the attempt, so a slow refusal
@@ -62,8 +87,9 @@ void ConnectionManager::loop() {
                                 std::chrono::steady_clock::now() + std::chrono::milliseconds(250));
         }
 
-        if (command_conn_.connected() != command_up) {
-            command_up = !command_up;
+        const bool command_visible = command_conn_.connected() && !command_muted_.load();
+        if (command_visible != command_up) {
+            command_up = command_visible;
             emit commandStatusChanged(command_up);
         }
         if (telemetry_conn_.connected() != telemetry_up) {

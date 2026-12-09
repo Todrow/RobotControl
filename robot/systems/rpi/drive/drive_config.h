@@ -8,6 +8,7 @@ struct DriveOptions {
     bool enabled = false;
     std::string device = "/dev/serial0";
     int baud = esp32_uart::DEFAULT_BAUD;
+    bool imu_telemetry = false;
 };
 
 inline bool validDriveBaud(int baud) noexcept {

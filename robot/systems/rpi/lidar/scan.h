@@ -22,6 +22,7 @@
 struct ScanPoint {
     float x = 0.0f;
     float y = 0.0f;
+    std::chrono::steady_clock::time_point stamp{};
 };
 
 struct LaserScan {

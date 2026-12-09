@@ -125,7 +125,7 @@ void YawIndicator::paintEvent(QPaintEvent*) {
 
     p.setFont(QFont(QStringLiteral("Consolas"), 8));
     p.setPen(QColor(150, 150, 155));
-    p.drawText(QRect(10, 4, 60, 14), Qt::AlignLeft | Qt::AlignVCenter, QStringLiteral("YAW"));
+    p.drawText(QRect(10, 4, 80, 14), Qt::AlignLeft | Qt::AlignVCenter, QStringLiteral("Камера"));
     p.setPen(QColor(105, 105, 112));
     p.drawText(QRect(width() - 70, 4, 60, 14), Qt::AlignRight | Qt::AlignVCenter,
                QChar(0x00B1) + QString::asprintf("%.0f", kYawRangeDeg) + QChar(0x00B0));
@@ -219,9 +219,9 @@ void YawIndicator::paintEvent(QPaintEvent*) {
     const int fy = height() - kFooter - 2;
     p.setPen(QColor(224, 72, 72));
     p.drawText(QRect(10, fy, width() / 2 - 12, kFooter), Qt::AlignLeft | Qt::AlignVCenter,
-               QStringLiteral("CMD ") + formatDeg(desired_deg));
+               QStringLiteral("Цель ") + formatDeg(desired_deg));
     p.setPen(has_actual_ ? QColor(80, 200, 120) : QColor(110, 110, 115));
     p.drawText(QRect(width() / 2, fy, width() / 2 - 10, kFooter), Qt::AlignRight | Qt::AlignVCenter,
-               QStringLiteral("ACT ") +
+               QStringLiteral("Факт ") +
                    (has_actual_ ? formatDeg(actual_deg) : QStringLiteral("--")));
 }

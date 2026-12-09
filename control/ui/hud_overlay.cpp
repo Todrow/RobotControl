@@ -67,32 +67,32 @@ void HudOverlay::paintEvent(QPaintEvent*) {
     };
 
     const QColor white(228, 228, 232);
-    row(0, QStringLiteral("CPU"),
+    row(0, QStringLiteral("Процессор"),
         has_telemetry_ && std::isfinite(cpu_temp_)
-            ? QString::asprintf("%.1f C", cpu_temp_) : dash, white);
-    row(1, QStringLiteral("BATTERY"),
+            ? QStringLiteral("%1 °С").arg(cpu_temp_, 0, 'f', 1) : dash, white);
+    row(1, QStringLiteral("Батарея"),
         has_telemetry_ && std::isfinite(battery_level_)
             ? QString::asprintf("%.0f %%", battery_level_) : dash, white);
-    row(2, QStringLiteral("QUALITY"),
+    row(2, QStringLiteral("Качество"),
         quality_ >= 0 ? QString::asprintf("%d %%", quality_) : dash, qualityColor(quality_));
 
     // link row: one dot per channel
     const int y = 8 + 3 * kRowHeight + 4;
     p.setPen(QColor(150, 150, 155));
     p.drawText(QRect(12, y, 90, kRowHeight - 2), Qt::AlignLeft | Qt::AlignVCenter,
-               QStringLiteral("LINK"));
+               QStringLiteral("Связь"));
     const auto dot = [&](int x, bool up, const QString& label) {
         p.setBrush(up ? QColor(80, 200, 120) : QColor(200, 70, 70));
         p.setPen(Qt::NoPen);
         p.drawEllipse(QRectF(x, y + 6, 8, 8));
         p.setPen(QColor(180, 180, 185));
-        p.drawText(QRect(x + 12, y, 40, kRowHeight - 2), Qt::AlignLeft | Qt::AlignVCenter, label);
+        p.drawText(QRect(x + 11, y, 65, kRowHeight - 2), Qt::AlignLeft | Qt::AlignVCenter, label);
     };
-    dot(96, command_up_, QStringLiteral("CMD"));
-    dot(160, telemetry_up_, QStringLiteral("TLM"));
+    dot(62, command_up_, QStringLiteral("Команды"));
+    dot(138, telemetry_up_, QStringLiteral("Данные"));
 
     p.setPen(QColor(110, 110, 115));
     p.setFont(QFont(QStringLiteral("Consolas"), 8));
     p.drawText(QRect(12, kHeight - 22, kWidth - 24, 18), Qt::AlignLeft | Qt::AlignVCenter,
-               QStringLiteral("LMB capture  ESC release  Shift boost"));
+               QStringLiteral("ЛКМ мышь · Esc отпустить · Shift быстрее"));
 }

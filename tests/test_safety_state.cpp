@@ -1,5 +1,7 @@
-#include "state.h"
 #include <cstdio>
+
+#include "control/safety/motion_clearance.h"
+#include "control/safety/pivot_clearance.h"
 
 int main() {
     int failures = 0;
@@ -33,6 +35,50 @@ int main() {
     check(!motionForbidden(proto::Direction::LEFT,
         turning.forCommand({proto::Direction::LEFT, .31f}, zone, age)),
         "a static obstacle crossing sector boundaries must not invent closing speed during a pivot");
+
+    RobotState chassis;
+    LidarOptions lidar;
+    lidar.enforce = true;
+    const LidarDistances corridor_ranges{1200, 40, 40, 1200, 40, 40};
+    LaserScan corridor;
+    corridor.points = {{0.02f, 0.155f}, {0.02f, -0.155f}, {1.2f, 0.0f}};
+    chassis.obstacles.update(corridor_ranges, zone, 0, proto::Direction::STOP, now, nullptr, &corridor);
+    check(motionClearance(chassis, lidar, forward) == DriveClearance::Clear,
+          "side walls outside the swept front do not block straight driving");
+    check(motionClearance(chassis, lidar, {proto::Direction::LEFT, .31f}) == DriveClearance::Blocked,
+          "those walls can still block a pivot");
+    corridor.points.push_back({0.18f, 0.0f});
+    chassis.obstacles.update(corridor_ranges, zone, 0, proto::Direction::STOP, now, nullptr, &corridor);
+    check(motionClearance(chassis, lidar, {proto::Direction::FORWARD, .31f}) == DriveClearance::Blocked,
+          "an obstacle in the driving strip blocks crawling too");
+    corridor.points.pop_back();
+    chassis.obstacles.update(corridor_ranges, zone, 0, proto::Direction::STOP, now, nullptr, &corridor);
+    chassis.publishSonarMm(85);
+    check(motionClearance(chassis, lidar, forward) == DriveClearance::Blocked,
+          "fresh ultrasound blocks movement toward a close obstacle");
+    check(motionClearance(chassis, lidar, {proto::Direction::BACKWARD, .31f}) == DriveClearance::Clear,
+          "the front ultrasonic sensor does not prevent reversing away");
+
+    ObstacleState approaching;
+    const proto::DriveCommand crawl{proto::Direction::FORWARD, .31f};
+    approaching.update(corridor_ranges, zone, 0, proto::Direction::STOP,
+                       now - std::chrono::milliseconds(100), nullptr, &corridor);
+    corridor.points.back().x = .45f;
+    approaching.update(corridor_ranges, zone, 0, proto::Direction::STOP, now, nullptr, &corridor);
+    check(approaching.clearance(crawl, zone, age, 0, now) == DriveClearance::Blocked,
+          "a fast approach in the driving strip increases the braking allowance");
+
+    const RobotFootprint sim_hull{.114f, .114f, .114f};
+    LaserScan corner;
+    corner.points = {{.133f, .085f}};
+    check(!pivotBlocked(corner, sim_hull, 0, .23f, 12),
+          "the robot may turn the corner away from a nearby wall");
+    check(pivotBlocked(corner, sim_hull, 0, -.23f, 12),
+          "the opposite turn would sweep a corner into the wall");
+    corner.points = {{.20f, 0}};
+    check(!pivotBlocked(corner, sim_hull, 0, 3.1416f, 12),
+          "the robot can pivot at a wall that blocks forward travel");
+
     RobotState measurement;
     measurement.measurement_requested.store(1);
     measurement.measurement_ready_after_ns.store(std::chrono::duration_cast<std::chrono::nanoseconds>(

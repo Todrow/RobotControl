@@ -8,3 +8,9 @@ ref/
 **/.pio/
 **/__pycache__/
 /.deployment/
+/webots/controllers/maze_robot/*.exe
+/webots/worlds/.*.wbproj
+/webots/worlds/.robot_maze_check.wbt
+/webots/controllers/maze_robot/check-result.txt
+/webots/controllers/maze_robot/maze-events.txt
+/webots/controllers/maze_robot/maze-telemetry.csv

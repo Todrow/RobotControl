@@ -27,6 +27,7 @@ void printUsage(const char* executable) {
         "  --drive-uart          Enable Linux UART wheel commands to ESP32\n"
         "  --drive-uart-device P UART device (default /dev/serial0)\n"
         "  --drive-uart-baud N   9600|19200|38400|57600|115200|230400 (default 115200)\n"
+        "  --imu-uart            Read optional raw IMU or fused ESP32 heading over drive UART\n"
         "  --lidar-source SOURCE real | sim | none (default real: the STL-19P lidar)\n"
         "  --inspection-distance-cm CM  Outbound inspection distance (10..300; default 50)\n"
         "  --simulate-light      Test measurement, only permitted with simulated lidar\n"
@@ -48,8 +49,8 @@ void printUsage(const char* executable) {
         "  --slam-min-score PCT  Match below this percent is rejected, 5..90 (default 22)\n"
         "  --explore-speed PCT   Autonomous drive speed, 5..100 (default 31)\n"
         "  --robot-front-mm MM   Lidar to front hull (default 65)\n"
-        "  --robot-back-mm MM    Lidar to rear hull (default 130)\n"
-        "  --robot-half-width-mm MM  Lidar to either side (default 115)\n"
+        "  --robot-back-mm MM    Lidar to rear hull (default 135)\n"
+        "  --robot-half-width-mm MM  Lidar to either side (default 114)\n"
         "  --robot-radius CM     Enclosing radius including corners, 5..100 (optional larger planning radius)\n"
         "  --obstacle-margin CM  Clear air kept beyond the hull when routing, 5..100 (default 10)\n"
         "  --servos              Enable Linux hardware PWM camera servos\n"
@@ -98,6 +99,7 @@ bool parseOptions(int argc, char* argv[], RobotOptions& options) {
     for (int i = 1; i < argc; ++i) {
         const std::string name = argv[i];
         if (name == "--simulate-light") { options.simulate_light = true; continue; }
+        if (name == "--imu-uart") { options.drive_uart.imu_telemetry = true; continue; }
         if (name == "--lidar-mirror") { options.lidar.mirror_angle = true; continue; }
         if (name == "--drive-uart") {
             options.drive_uart.enabled = true;
@@ -304,6 +306,8 @@ bool parseOptions(int argc, char* argv[], RobotOptions& options) {
     options.autonomy.robot_radius_m = std::max(radius_set ? options.autonomy.robot_radius_m : 0.0f,
         options.lidar.footprint.radiusM());
     auto& zone = options.lidar.zone;
+    if (options.drive_uart.enabled)
+        options.slam.max_translation_speed_mps = zone.max_speed_mm_s * 1.5f / 1000.0f;
     zone.red_base_mm = std::max(zone.red_base_mm,
         static_cast<float>(options.lidar.stop_clearance_mm));
     zone.lookahead_s = std::max(zone.lookahead_s,
@@ -322,6 +326,10 @@ bool parseOptions(int argc, char* argv[], RobotOptions& options) {
         red_m + OccupancyGrid::kResolution);
     if (options.servos.pitch.channel == options.servos.yaw.channel) {
         std::fprintf(stderr, "Pitch and yaw must use different PWM channels\n");
+        return false;
+    }
+    if (options.drive_uart.imu_telemetry && !options.drive_uart.enabled) {
+        std::fprintf(stderr, "--imu-uart requires --drive-uart\n");
         return false;
     }
 #ifdef _WIN32

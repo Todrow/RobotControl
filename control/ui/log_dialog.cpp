@@ -36,23 +36,23 @@ bool recvWithDeadline(TcpConnection& conn, void* data, size_t size,
 bool fetchLog(const std::string& host, uint32_t max_lines, QString& text) {
     TcpConnection conn;
     if (!conn.connectTo(host, logproto::LOG_PORT, 2000)) {
-        text = QStringLiteral("Cannot connect to %1:%2").arg(QString::fromStdString(host)).arg(logproto::LOG_PORT);
+        text = QStringLiteral("Не удалось подключиться к %1:%2").arg(QString::fromStdString(host)).arg(logproto::LOG_PORT);
         return false;
     }
     const logproto::LogRequest request{max_lines};
     if (conn.sendAll(&request, sizeof(request)) != TcpConnection::Result::Ok) {
-        text = QStringLiteral("Cannot send the request");
+        text = QStringLiteral("Не удалось отправить запрос");
         return false;
     }
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
     uint32_t size = 0;
     if (!recvWithDeadline(conn, &size, sizeof(size), deadline) || size > logproto::MAX_REPLY_BYTES) {
-        text = QStringLiteral("No reply from the robot");
+        text = QStringLiteral("Робот не ответил");
         return false;
     }
     std::string body(size, '\0');
     if (size > 0 && !recvWithDeadline(conn, body.data(), size, deadline)) {
-        text = QStringLiteral("Reply cut short");
+        text = QStringLiteral("Ответ получен не полностью");
         return false;
     }
     text = QString::fromUtf8(body.data(), static_cast<int>(body.size()));
@@ -62,7 +62,7 @@ bool fetchLog(const std::string& host, uint32_t max_lines, QString& text) {
 }  // namespace
 
 LogDialog::LogDialog(const QString& host, QWidget* parent) : QDialog(parent), host_(host) {
-    setWindowTitle(QStringLiteral("Robot log — %1").arg(host));
+    setWindowTitle(QStringLiteral("Журнал робота — %1").arg(host));
     resize(900, 550);
 
     text_ = new QPlainTextEdit(this);
@@ -73,12 +73,12 @@ LogDialog::LogDialog(const QString& host, QWidget* parent) : QDialog(parent), ho
     lines_ = new QSpinBox(this);
     lines_->setRange(1, static_cast<int>(logproto::MAX_LINES));
     lines_->setValue(500);
-    refresh_button_ = new QPushButton(QStringLiteral("Refresh"), this);
+    refresh_button_ = new QPushButton(QStringLiteral("Обновить"), this);
     status_ = new QLabel(this);
     connect(refresh_button_, &QPushButton::clicked, this, &LogDialog::refresh);
 
     auto* controls = new QHBoxLayout;
-    controls->addWidget(new QLabel(QStringLiteral("Lines"), this));
+    controls->addWidget(new QLabel(QStringLiteral("Строк"), this));
     controls->addWidget(lines_);
     controls->addWidget(refresh_button_);
     controls->addWidget(status_, 1);
@@ -97,7 +97,7 @@ void LogDialog::refresh() {
     if (busy_.exchange(true)) return;
     if (worker_.joinable()) worker_.join();
     refresh_button_->setEnabled(false);
-    status_->setText(QStringLiteral("Loading…"));
+    status_->setText(QStringLiteral("Загрузка…"));
     const std::string host = host_.toStdString();
     const auto max_lines = static_cast<uint32_t>(lines_->value());
     worker_ = std::thread([this, host, max_lines] {
@@ -122,5 +122,5 @@ void LogDialog::showResult(bool ok, const QString& text) {
     QFile saved(folder + "/robot-log-" + QDateTime::currentDateTimeUtc().toString("yyyyMMdd-HHmmss-zzz") + ".log");
     if (saved.open(QIODevice::WriteOnly)) saved.write(text.toUtf8());
     text_->verticalScrollBar()->setValue(text_->verticalScrollBar()->maximum());
-    status_->setText(QStringLiteral("%1 lines").arg(text.count(QLatin1Char('\n'))));
+    status_->setText(QStringLiteral("Получено строк: %1").arg(text.count(QLatin1Char('\n'))));
 }

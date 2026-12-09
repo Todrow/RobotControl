@@ -35,12 +35,12 @@ const QColor kVeil(12, 12, 16, 95);
 constexpr int kPadding = 10;
 constexpr int kTitleHeight = 18;
 
-const char* modeCaption(uint8_t mode) {
+QString modeCaption(uint8_t mode) {
     switch (mode) {
-        case mapproto::MODE_EXPLORE: return "MAP  -  EXPLORING";
-        case mapproto::MODE_GOTO: return "MAP  -  DRIVING TO POINT";
-        case mapproto::MODE_RETURN: return "MAP  -  RETURNING TO LINK";
-        default: return "MAP  -  click to send the robot there";
+        case mapproto::MODE_EXPLORE: return QStringLiteral("Карта · осмотр зоны");
+        case mapproto::MODE_GOTO: return QStringLiteral("Карта · движение к точке");
+        case mapproto::MODE_RETURN: return QStringLiteral("Карта · возврат в зону связи");
+        default: return QStringLiteral("Карта · щелчок задаёт цель");
     }
 }
 
@@ -160,13 +160,13 @@ void MapView::paintEvent(QPaintEvent*) {
     // left corner, and a caption underneath it would be unreadable.
     painter.setPen(QColor(190, 190, 200));
     painter.drawText(QRect(kPadding, 4, width() - 2 * kPadding, kTitleHeight - 2),
-                     Qt::AlignRight, QString::fromLatin1(modeCaption(map_.mode)));
+                     Qt::AlignRight, modeCaption(map_.mode));
 
     if (!connected_ || !have_map_) {
         painter.setPen(QColor(150, 150, 160));
         painter.drawText(rect(), Qt::AlignCenter,
-                         connected_ ? QStringLiteral("waiting for the first map")
-                                    : QStringLiteral("map link down"));
+                         connected_ ? QStringLiteral("Ожидание первой карты")
+                                    : QStringLiteral("Нет связи с картой"));
         return;
     }
 
@@ -241,6 +241,6 @@ void MapView::paintEvent(QPaintEvent*) {
         painter.setPen(QColor(255, 120, 120));
         painter.drawText(QRect(kPadding, 4, width() - 2 * kPadding, kTitleHeight - 2),
                          Qt::AlignHCenter,
-                         QStringLiteral("SLAM lost (match %1)").arg(map_.match_score, 0, 'f', 2));
+                         QStringLiteral("Положение потеряно (%1)").arg(map_.match_score, 0, 'f', 2));
     }
 }

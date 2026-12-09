@@ -3,6 +3,7 @@
 #include <QCursor>
 #include <QDial>
 #include <QHBoxLayout>
+#include <QInputDialog>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
@@ -57,7 +58,7 @@ int virtualKey(const QKeyEvent* event) {
 
 MainWindow::MainWindow(QWidget* parent)
     : QMainWindow(parent), input_(slot_), conn_(slot_, this), video_(this) {
-    setWindowTitle(QStringLiteral("Robot Control"));
+    setWindowTitle(QStringLiteral("Пульт управления роботом"));
     uptime_.start();
 
     video_widget_ = new QWidget(this);
@@ -109,9 +110,17 @@ MainWindow::MainWindow(QWidget* parent)
     auto* measure = new QShortcut(QKeySequence(QStringLiteral("Ctrl+M")), this);
     connect(measure, &QShortcut::activated, this, [this] {
         input_.releaseKeys();
-        map_client_.requestExplore(false);
+        map_client_.requestStop();
         map_client_.requestMeasurement();
     });
+
+    if (qEnvironmentVariableIntValue("ROBOT_VIEW_ON_START") == 1) {
+        QTimer::singleShot(0, this, [this] {
+            map_button_->setChecked(true);
+            onMapToggled();
+            onConnectClicked();
+        });
+    }
 }
 
 MainWindow::~MainWindow() {
@@ -142,19 +151,24 @@ void MainWindow::buildConnectBar() {
 
     map_port_ = makePort(mapproto::MAP_PORT);
 
-    connect_button_ = new QPushButton(QStringLiteral("Connect"), bar_);
+    connect_button_ = new QPushButton(QStringLiteral("Подключиться"), bar_);
     connect(connect_button_, &QPushButton::clicked, this, &MainWindow::onConnectClicked);
-    explore_button_ = new QPushButton(QStringLiteral("Explore"), bar_);
-    explore_button_->setEnabled(false);
-    connect(explore_button_, &QPushButton::clicked, this, &MainWindow::onExploreClicked);
-    map_button_ = new QPushButton(QStringLiteral("Map"), bar_);
+    inspection_button_ = new QPushButton(QStringLiteral("Осмотр зоны"), bar_);
+    inspection_button_->setEnabled(false);
+    connect(inspection_button_, &QPushButton::clicked, this, &MainWindow::onInspectionClicked);
+    link_test_button_ = new QPushButton(QStringLiteral("Потеря связи"), bar_);
+    link_test_button_->setEnabled(false);
+    link_test_button_->setToolTip(QStringLiteral(
+        "Приостановить командный канал. По карте можно следить за возвратом или осмотром."));
+    connect(link_test_button_, &QPushButton::clicked, this, &MainWindow::onLinkTestClicked);
+    map_button_ = new QPushButton(QStringLiteral("Карта"), bar_);
     map_button_->setCheckable(true);
     connect(map_button_, &QPushButton::clicked, this, &MainWindow::onMapToggled);
-    reset_button_ = new QPushButton(QStringLiteral("Reset SLAM"), bar_);
+    reset_button_ = new QPushButton(QStringLiteral("Сброс карты"), bar_);
     reset_button_->setEnabled(false);
     connect(reset_button_, &QPushButton::clicked, this, &MainWindow::onResetSlamClicked);
     // Robot log viewer: its own window and its own short connection per refresh.
-    auto* logs_button = new QPushButton(QStringLiteral("Logs"), bar_);
+    auto* logs_button = new QPushButton(QStringLiteral("Журналы"), bar_);
     connect(logs_button, &QPushButton::clicked, this, [this] {
         auto* dialog = new LogDialog(host_edit_->text().trimmed(), this);
         dialog->setAttribute(Qt::WA_DeleteOnClose);
@@ -166,16 +180,17 @@ void MainWindow::buildConnectBar() {
     layout->setSpacing(6);
     layout->addWidget(new QLabel(QStringLiteral("IP"), bar_));
     layout->addWidget(host_edit_);
-    layout->addWidget(new QLabel(QStringLiteral("cmd"), bar_));
+    layout->addWidget(new QLabel(QStringLiteral("Команды"), bar_));
     layout->addWidget(command_port_);
-    layout->addWidget(new QLabel(QStringLiteral("tlm"), bar_));
+    layout->addWidget(new QLabel(QStringLiteral("Телеметрия"), bar_));
     layout->addWidget(telemetry_port_);
-    layout->addWidget(new QLabel(QStringLiteral("video"), bar_));
+    layout->addWidget(new QLabel(QStringLiteral("Видео"), bar_));
     layout->addWidget(video_port_);
-    layout->addWidget(new QLabel(QStringLiteral("map"), bar_));
+    layout->addWidget(new QLabel(QStringLiteral("Карта"), bar_));
     layout->addWidget(map_port_);
     layout->addWidget(connect_button_);
-    layout->addWidget(explore_button_);
+    layout->addWidget(inspection_button_);
+    layout->addWidget(link_test_button_);
     layout->addWidget(map_button_);
     layout->addWidget(reset_button_);
     layout->addWidget(logs_button);
@@ -188,7 +203,7 @@ void MainWindow::buildPowerPanel() {
     power_panel_->setAttribute(Qt::WA_NativeWindow);
     power_panel_->setStyleSheet(QString::fromLatin1(kPanelStyle));
 
-    auto* caption = new QLabel(QStringLiteral("POWER"), power_panel_);
+    auto* caption = new QLabel(QStringLiteral("Мощность"), power_panel_);
     caption->setAlignment(Qt::AlignCenter);
 
     power_dial_ = new QDial(power_panel_);
@@ -276,22 +291,44 @@ void MainWindow::showEvent(QShowEvent* event) {
     layoutOverlays();  // without this the overlays sit unpositioned until the first resize
 }
 
-void MainWindow::updateExploreButton() {
+void MainWindow::updateMissionButtons() {
     if (reset_button_) reset_button_->setEnabled(map_link_up_);
-    if (!explore_button_) return;
-    explore_button_->setEnabled(map_link_up_);
-    // Three states, one button: it offers to stop whatever the robot is doing on
-    // its own, and to start exploring when it is doing nothing.
-    explore_button_->setText(mode_ == mapproto::MODE_MANUAL ? QStringLiteral("Explore")
-                                                            : QStringLiteral("Stop"));
+    if (!inspection_button_) return;
+    inspection_button_->setEnabled(map_link_up_ && (mode_ != mapproto::MODE_MANUAL ||
+                                                (command_up_ && !conn_.commandMuted())));
+    // The robot reports the active mode on the map channel.
+    inspection_button_->setText(mode_ == mapproto::MODE_MANUAL ? QStringLiteral("Осмотр зоны")
+                                                            : QStringLiteral("Стоп"));
+    if (link_test_button_) {
+        const bool muted = conn_.commandMuted();
+        link_test_button_->setEnabled(conn_.running() && (muted || (command_up_ && map_link_up_)));
+        link_test_button_->setText(muted ? QStringLiteral("Восстановить связь") :
+                                           QStringLiteral("Потеря связи"));
+        bar_->adjustSize();
+    }
 }
 
-void MainWindow::onExploreClicked() {
-    // Ask for the opposite of what the robot says it is doing. The button never
-    // holds a state of its own: the robot next frame is what flips the label, so
-    // a request that does not take effect cannot leave the two disagreeing.
+void MainWindow::onInspectionClicked() {
     const bool idle = mode_ == mapproto::MODE_MANUAL;
-    map_client_.requestExplore(idle);
+    input_.releaseKeys();
+    if (idle) {
+        QInputDialog dialog(this);
+        dialog.setWindowTitle(QStringLiteral("Осмотр зоны"));
+        dialog.setLabelText(QStringLiteral("Дистанция вперёд, см"));
+        dialog.setInputMode(QInputDialog::IntInput);
+        dialog.setIntRange(mapproto::MIN_INSPECTION_CM, mapproto::MAX_INSPECTION_CM);
+        dialog.setIntStep(10);
+        dialog.setIntValue(inspection_cm_);
+        dialog.setOkButtonText(QStringLiteral("Начать"));
+        dialog.setCancelButtonText(QStringLiteral("Отмена"));
+        const bool ok = dialog.exec() == QDialog::Accepted;
+        video_widget_->setFocus();
+        if (!ok || !command_up_ || !map_link_up_ || mode_ != mapproto::MODE_MANUAL) return;
+        inspection_cm_ = dialog.intValue();
+        map_client_.requestInspection(static_cast<uint16_t>(inspection_cm_));
+    } else {
+        map_client_.requestStop();
+    }
     if (map_view_) map_view_->clearPendingGoal();
     // Showing the map when autonomy starts saves the operator a click at exactly
     // the moment they want to watch where the robot goes.
@@ -301,14 +338,30 @@ void MainWindow::onExploreClicked() {
     }
 }
 
+void MainWindow::onLinkTestClicked() {
+    input_.releaseKeys();
+    const bool mute = !conn_.commandMuted();
+    if (mute && (!command_up_ || !map_link_up_)) return;
+    conn_.muteCommands(mute);
+    if (mute && !map_button_->isChecked()) {
+        map_button_->setChecked(true);
+        onMapToggled();
+    }
+    video_widget_->setFocus();
+    updateMissionButtons();
+}
+
 void MainWindow::onResetSlamClicked() {
     // Ask first. The map is minutes of driving, the button sits next to Explore,
     // and there is no undo -- the grid is gone the moment the robot acts on it.
-    const auto answer = QMessageBox::question(
-        this, QStringLiteral("Reset SLAM"),
-        QStringLiteral("Throw away the map and start again from where the robot is standing?"
-                       "\n\nAutonomy stops and the robot goes back to manual."),
-        QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+    QMessageBox dialog(QMessageBox::Question, QStringLiteral("Сброс карты"),
+        QStringLiteral("Удалить текущую карту и начать построение с места, где стоит робот?"
+                       "\n\nРобот остановит автономную миссию и перейдёт в ручной режим."),
+        QMessageBox::Yes | QMessageBox::No, this);
+    dialog.button(QMessageBox::Yes)->setText(QStringLiteral("Сбросить"));
+    dialog.button(QMessageBox::No)->setText(QStringLiteral("Отмена"));
+    dialog.setDefaultButton(QMessageBox::No);
+    const int answer = dialog.exec();
     video_widget_->setFocus();  // the dialog took it
     if (answer != QMessageBox::Yes) return;
 
@@ -320,7 +373,7 @@ void MainWindow::onResetSlamClicked() {
         map_view_->clearPendingGoal();
     }
     mode_ = mapproto::MODE_MANUAL;
-    updateExploreButton();
+    updateMissionButtons();
 }
 
 void MainWindow::onGoalPicked(float x, float y) {
@@ -331,7 +384,7 @@ void MainWindow::onGoalPicked(float x, float y) {
 void MainWindow::onGoalCleared() {
     // Cancelling a destination means handing the robot back, which is the same
     // thing as asking it to stop exploring.
-    map_client_.requestExplore(false);
+    map_client_.requestStop();
     video_widget_->setFocus();
 }
 
@@ -345,7 +398,7 @@ void MainWindow::onMapToggled() {
 void MainWindow::onMapFrame(MapFrame frame) {
     mode_ = frame.mode;
     if (map_view_) map_view_->setMap(frame);
-    updateExploreButton();
+    updateMissionButtons();
 }
 
 void MainWindow::onMapStatus(bool connected) {
@@ -358,7 +411,7 @@ void MainWindow::onMapStatus(bool connected) {
         }
     }
     if (map_view_) map_view_->setLinkStatus(connected);
-    updateExploreButton();
+    updateMissionButtons();
 }
 
 void MainWindow::onConnectClicked() {
@@ -375,7 +428,7 @@ void MainWindow::onConnectClicked() {
         hud_->clearTelemetry();
         hud_->setLinkQuality(-1);
         yaw_view_->clearActualYaw();
-        connect_button_->setText(QStringLiteral("Connect"));
+        connect_button_->setText(QStringLiteral("Подключиться"));
         return;
     }
 
@@ -386,7 +439,7 @@ void MainWindow::onConnectClicked() {
     updateVideoRect();
     connected_at_ = uptime_.elapsed();
     arrivals_.clear();
-    connect_button_->setText(QStringLiteral("Disconnect"));
+    connect_button_->setText(QStringLiteral("Отключиться"));
     video_widget_->setFocus();
     layoutOverlays();
     // The sink creates its window a moment later, on top of ours: claim the
@@ -423,6 +476,7 @@ void MainWindow::onTelemetry(proto::Telemetry telemetry) {
 void MainWindow::onCommandStatus(bool connected) {
     command_up_ = connected;
     hud_->setLinkStatus(command_up_, telemetry_up_);
+    updateMissionButtons();
     updateQuality();
 }
 

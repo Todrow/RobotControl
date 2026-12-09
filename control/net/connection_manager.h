@@ -24,6 +24,8 @@ public:
     void start(const QString& host, uint16_t command_port, uint16_t telemetry_port);
     void stop();
     bool running() const { return running_.load(); }
+    bool commandMuted() const { return command_muted_.load(); }
+    void muteCommands(bool mute);
 
     TelemetryReceiver* telemetry() { return &telemetry_rx_; }
 
@@ -48,5 +50,7 @@ private:
     uint16_t telemetry_port_ = 0;
 
     std::atomic<bool> running_{false};
+    std::atomic<bool> command_muted_{false};
+    std::atomic<bool> reopen_command_{false};
     std::thread thread_;
 };

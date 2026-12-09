@@ -6,9 +6,11 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <optional>
 
 #include "control/manual/teleop.h"
 #include "control/safety/drive_gate.h"
+#include "control/safety/motion_clearance.h"
 #include "supervisor/intents.h"
 #include "systems/rpi/drive/drive_controller.h"
 #include "systems/rpi/link/command_link.h"
@@ -29,37 +31,46 @@ constexpr auto kAutonomousPoll = std::chrono::milliseconds(20);
 // A controller that goes quiet this long has lost the link. Far above
 // proto::COMMAND_PERIOD_MS, so ordinary scheduling jitter never trips it.
 constexpr auto kReceiveTimeout = std::chrono::milliseconds(500);
+constexpr auto kManualMaxAge = std::chrono::milliseconds(75);
+constexpr auto kVideoGrace = std::chrono::seconds(15);
 // An autonomy command older than this reads as STOP: the explorer thread has
 // stalled, and a robot must not keep driving on a command nobody is refreshing.
 constexpr auto kAutonomyMaxAge = std::chrono::milliseconds(400);
 
-// The safety gate, applied to every command regardless of where it came from --
-// operator, link-loss manoeuvre or autonomy. Reads the verdict the lidar module
-// published -- never a second copy of the thresholds -- with the same staleness
-// cutoff telemetry uses, so a sector going Red (or its sample ageing out) takes
-// effect within one pass.
+// Manual and autonomous commands use the same brake before reaching the drive.
 proto::DriveCommand gated(const proto::DriveCommand& command, const RobotOptions& options,
                           RobotState& state) {
     const auto now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
         net::Clock::now().time_since_epoch()).count();
     if (now_ns < state.measurement_hold_until_ns.load()) return {proto::Direction::STOP, 0};
-    if (!options.lidar.enforce) return command;
-    const SectorStatuses sectors =
+    if (options.lidar.enforce)
         state.obstacles.forCommand(command, options.lidar.zone,
                                    std::chrono::milliseconds(options.lidar.max_age_ms));
-    return gateDriveCommand(command, sectors);
+    const auto verdict = motionClearance(state, options.lidar, command);
+    if (verdict == DriveClearance::Clear) return command;
+    using Direction = proto::Direction;
+    const bool can_slow = command.direction == Direction::FORWARD || command.direction == Direction::BACKWARD ||
+                          command.direction == Direction::LEFT || command.direction == Direction::RIGHT;
+    if (verdict == DriveClearance::Blocked && can_slow && command.speed > options.autonomy.speed) {
+        const proto::DriveCommand slow{command.direction, options.autonomy.speed};
+        if (motionClearance(state, options.lidar, slow) == DriveClearance::Clear) return slow;
+    }
+    return {proto::Direction::STOP, 0};
 }
 
-// Picks up whatever gyro heading the ESP32 has reported since the last call
-// and hands it to the blackboard for SLAM. Best-effort and cheap either way:
-// no telemetry yet, or none since last time, just leaves state.imu as it was.
-void publishImu(DriveController& drive, RobotState& state) {
-    float yaw_heading_deg = 0.0f;
-    if (drive.takeYawHeadingDeg(yaw_heading_deg)) state.imu.publish(yaw_heading_deg);
-    int raw = 0, mv = 0;
-    if (drive.takeLightSample(raw, mv)) {
-        state.publishLightSample(raw, mv);
+void publishSensors(DriveController& drive, RobotState& state) {
+    const auto telemetry = drive.readTelemetry();
+    const auto last_motion = imu::Clock::time_point(std::chrono::duration_cast<imu::Clock::duration>(
+        std::chrono::nanoseconds(state.last_drive_motion_ns.load())));
+    const auto received = imu::Clock::now();
+    if (!telemetry.imu_samples.empty()) {
+        state.imu.publish(telemetry.imu_samples, received, last_motion, 0.0f);
+    } else if (telemetry.fused_heading_centideg) {
+        state.imu.publishFused(*telemetry.fused_heading_centideg, received);
     }
+    if (telemetry.has_light)
+        state.publishLightSample(telemetry.light_raw, telemetry.light_mv);
+    if (telemetry.sonar_mm > 0) state.publishSonarMm(telemetry.sonar_mm);
 }
 
 // Record what the drive was actually allowed to run. The lidar thread reads this
@@ -90,6 +101,23 @@ const char* modeName(ControlMode mode) noexcept {
 void applyModeRequest(RobotState& state) {
     const ControlMode wanted = state.mode_requested.load();
     if (state.mode.load() == wanted) return;
+    if (wanted == ControlMode::Explore) {
+        const auto snapshot = state.map.snapshot();
+        const auto now = net::Clock::now();
+        const auto last_motion = net::Clock::time_point(std::chrono::duration_cast<net::Clock::duration>(
+            std::chrono::nanoseconds(state.last_drive_motion_ns.load())));
+        if (!state.command_link_up.load() || !snapshot || !snapshot->tracking ||
+            now - snapshot->stamp > std::chrono::milliseconds(500)) {
+            if (state.mode.load() == ControlMode::Manual) {
+                auto expected = ControlMode::Explore;
+                state.mode_requested.compare_exchange_strong(expected, ControlMode::Manual);
+                std::printf("[inspection] start declined: command link or localization unavailable\n");
+            }
+            return;
+        }
+        if (now - last_motion < std::chrono::milliseconds(400)) return;
+    }
+    state.autonomy.clear();
     state.mode.store(wanted);
     std::printf("[cmd] mode: %s\n", modeName(wanted));
 }
@@ -126,32 +154,36 @@ void runControlLoop(const RobotOptions& options, RobotState& state, VideoTarget&
     }
 
     Teleop teleop;
+    std::optional<net::Deadline> video_until;
 
     while (state.running.load()) {
         applyModeRequest(state);
         const bool autonomous = state.mode.load() != ControlMode::Manual;
+        if (autonomous && video_until) *video_until = net::Clock::now() + kVideoGrace;
+        if (video_until && net::Clock::now() >= *video_until) {
+            video_target.clearPeer();
+            video_until.reset();
+        }
 
         // Wake up for whichever comes first: a controller, or the next thing the
         // robot has to do on its own. Reconnecting has to stay possible
         // throughout the link-loss manoeuvre and throughout autonomous driving.
-        auto accept_deadline = net::Clock::now() + (autonomous ? kAutonomousPoll : kAcceptPoll);
+        const auto accept_poll = autonomous || options.drive_uart.imu_telemetry ?
+            kAutonomousPoll : kAcceptPoll;
+        auto accept_deadline = net::Clock::now() + accept_poll;
         const auto accepted = link.waitForClient(accept_deadline, state.running);
 
         if (accepted == net::IoResult::Timeout) {
             if (!state.running.load()) break;
-            if (autonomous) {
-                // Driving itself with nobody connected. Same gate, same UART,
-                // same everything -- the only difference is where the command
-                // came from.
-                const proto::DriveCommand self = state.autonomy.command(kAutonomyMaxAge);
-                const proto::DriveCommand allowed = gated(self, options, state);
-                recordAllowed(state, allowed);
-                if (!drive.apply(allowed)) {
-                    state.abort();
-                    break;
-                }
-                publishImu(drive, state);
+            const auto requested = autonomous ? state.autonomy.command(kAutonomyMaxAge) :
+                proto::DriveCommand{proto::Direction::STOP, 0.0f};
+            const auto allowed = gated(requested, options, state);
+            recordAllowed(state, allowed);
+            if (!drive.apply(allowed)) {
+                state.abort();
+                break;
             }
+            publishSensors(drive, state);
             continue;
         }
         if (accepted == net::IoResult::Stopped) break;
@@ -161,6 +193,7 @@ void runControlLoop(const RobotOptions& options, RobotState& state, VideoTarget&
             break;
         }
 
+        video_until.reset();
         video_target.setPeer(link.peer());
         std::printf("[cmd] control connected: %s\n", link.peer().c_str());
 
@@ -170,6 +203,7 @@ void runControlLoop(const RobotOptions& options, RobotState& state, VideoTarget&
         bool manual_motion = false;
         proto::DriveCommand last_manual{proto::Direction::STOP, 0.0f};
         auto last_service = net::Clock::now();
+        auto last_frame = last_service;
         const auto service_safety = [&] {
             const auto now = net::Clock::now();
             if (now - last_service < kAutonomousPoll) return;
@@ -177,12 +211,16 @@ void runControlLoop(const RobotOptions& options, RobotState& state, VideoTarget&
             const auto before = state.mode.load();
             applyModeRequest(state);
             if (before != state.mode.load()) last_manual = {proto::Direction::STOP, 0.0f};
-            const auto requested = state.mode.load() == ControlMode::Manual ? last_manual :
-                state.autonomy.command(kAutonomyMaxAge);
+            // Stop advancing on stale manual input before the link-loss timer.
+            const bool fresh_manual = now - last_frame < kManualMaxAge &&
+                state.mode_requested.load() == ControlMode::Manual;
+            const auto requested = state.mode.load() != ControlMode::Manual ?
+                state.autonomy.command(kAutonomyMaxAge) :
+                fresh_manual ? last_manual : proto::DriveCommand{proto::Direction::STOP, 0.0f};
             const auto allowed = gated(requested, options, state);
             recordAllowed(state, allowed);
             if (!drive.apply(allowed)) state.abort();
-            publishImu(drive, state);
+            publishSensors(drive, state);
         };
         while (state.running.load()) {
             proto::DesiredState frame{};
@@ -202,6 +240,7 @@ void runControlLoop(const RobotOptions& options, RobotState& state, VideoTarget&
                 std::fprintf(stderr, "[cmd] invalid command; closing connection\n");
                 break;
             }
+            last_frame = net::Clock::now();
             state.command_link_up.store(true);
             // A complete valid command proves the link is back. Return stops
             // immediately even if the operator is sending neutral commands.
@@ -214,6 +253,11 @@ void runControlLoop(const RobotOptions& options, RobotState& state, VideoTarget&
             const OperatorIntent intent = intentFrom(frame);
             last_manual = teleop.drive(intent);
             operatorTookOver(intent, state);
+            if (last_manual.direction != proto::Direction::STOP && last_manual.speed > 0) {
+                auto pending = ControlMode::Explore;
+                if (state.mode.load() == ControlMode::Manual)
+                    state.mode_requested.compare_exchange_strong(pending, ControlMode::Manual);
+            }
             applyModeRequest(state);
             const bool driving_itself = state.mode.load() != ControlMode::Manual;
 
@@ -226,8 +270,9 @@ void runControlLoop(const RobotOptions& options, RobotState& state, VideoTarget&
             }
             if (options.servos.enabled) state.setAppliedCamera(teleop.camera(intent));
 
-            const proto::DriveCommand requested =
-                driving_itself ? state.autonomy.command(kAutonomyMaxAge) : teleop.drive(intent);
+            const proto::DriveCommand requested = driving_itself ? state.autonomy.command(kAutonomyMaxAge) :
+                state.mode_requested.load() == ControlMode::Explore ?
+                    proto::DriveCommand{proto::Direction::STOP, 0.0f} : last_manual;
             const proto::DriveCommand allowed = gated(requested, options, state);
             // Record the actual actuator setpoint separately from the safety demand.
             recordAllowed(state, allowed);
@@ -248,7 +293,7 @@ void runControlLoop(const RobotOptions& options, RobotState& state, VideoTarget&
             }
             if (!driving_itself && allowed.direction != proto::Direction::STOP && allowed.speed > 0.0f)
                 manual_motion = true;
-            publishImu(drive, state);
+            publishSensors(drive, state);
             if (teleop.accept(intent) && !driving_itself) {
                 const WheelPower wheels = driveWheelPower(requested);
                 std::printf("[cmd] %s speed=%.2f  R:%d%%|L:%d%%  pitch=%+.3f yaw=%+.3f\n",
@@ -262,7 +307,7 @@ void runControlLoop(const RobotOptions& options, RobotState& state, VideoTarget&
         recordAllowed(state, {proto::Direction::STOP, 0.0f});
         gated({proto::Direction::STOP, 0.0f}, options, state);
         const bool drive_stopped = drive.stop();
-        video_target.clearPeer();
+        // Keep video aimed at the operator while an offline mission is active.
         if (!drive_stopped || !servos.release()) state.abort();
         // Manual driving and a one-off goal return on unexpected link loss.
         // Explore is an explicitly authorised offline mission (bounded above).
@@ -272,6 +317,11 @@ void runControlLoop(const RobotOptions& options, RobotState& state, VideoTarget&
             state.mode_requested.store(ControlMode::Return);
             state.autonomy.clear();
             std::printf("[cmd] link lost; stopped, requesting recorded-route return\n");
+        }
+        if (state.mode.load() == ControlMode::Manual && state.mode_requested.load() == ControlMode::Manual) {
+            video_target.clearPeer();
+        } else {
+            video_until = net::Clock::now() + kVideoGrace;
         }
         std::printf("[cmd] control disconnected: %s\n", link.peer().c_str());
         link.disconnect();

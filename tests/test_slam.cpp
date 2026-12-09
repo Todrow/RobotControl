@@ -133,6 +133,47 @@ int main() {
     check(worst_position < 0.12f, "position must track the true trajectory");
     check(worst_heading < 5.0f * kPi / 180.0f, "heading must track the true trajectory");
 
+    // Pivot through 90 degrees, adding 15 degrees of in-scan motion on each
+    // revolution. Compare the same beams with and without usable IMU data.
+    {
+        using namespace std::chrono_literals;
+        const auto start = imu::Clock::time_point{} + 10s;
+        Slam lidar_only(options), assisted(options);
+        auto reference = scanAt(walls, {});
+        reference.stamp = start - 100ms;
+        const std::vector<imu::Heading> initial{{reference.stamp, 0.0, 1}};
+        check(lidar_only.update(reference) && assisted.updateWithImu(reference, initial, false),
+              "both matchers start from the same stationary map");
+        float error_without = 0, error_with = 0;
+        for (int i = 0; i < 6; ++i) {
+            LaserScan scan;
+            scan.stamp = start + 100ms * i;
+            const float theta = i * 15 * kPi / 180;
+            std::vector<imu::Heading> headings;
+            for (int ms = 0; ms <= 100; ms += 10)
+                headings.push_back({scan.stamp + 1ms * ms, theta + ms * kPi / 1200, 1});
+            for (int ray = 0; ray < 360; ++ray) {
+                const float bearing = -ray * kPi / 180;
+                const auto t = std::chrono::microseconds(100000 * ray / 360);
+                const float rotation = static_cast<float>(t.count()) * kPi / 1200000;
+                const float range = castRay(walls, 0, 0, theta + rotation + bearing);
+                if (range > 0) scan.points.push_back({range * std::cos(bearing),
+                    range * std::sin(bearing), scan.stamp + t});
+            }
+            check(lidar_only.update(scan), "lidar-only matcher accepts turning scan");
+            check(assisted.updateWithImu(scan, headings, false), "IMU-assisted matcher accepts turning scan");
+            error_without += std::abs(wrap(lidar_only.pose().theta - theta));
+            error_with += std::abs(wrap(assisted.pose().theta - theta));
+        }
+        std::printf("pivot mean yaw error: lidar %.2f deg, IMU %.2f deg\n",
+                    static_cast<double>(error_without * 30 / kPi),
+                    static_cast<double>(error_with * 30 / kPi));
+        check(error_with < error_without * .6f && error_with / 6 < 3*kPi/180,
+              "timestamped rotation compensation improves yaw accuracy on the same scan stream");
+        check(assisted.updateWithImu(scanAt(walls, {0, 0, 1.5f}), {}, false),
+              "lidar-only matching resumes when the IMU stream disappears");
+    }
+
     // The map has to be usable, not merely present: walls solid, middle open,
     // and the far side of a wall never invented as free space.
     const OccupancyGrid& grid = slam.grid();

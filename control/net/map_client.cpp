@@ -22,15 +22,42 @@ void MapClient::stop() {
     if (thread_.joinable()) thread_.join();
     conn_.close();
     connected_.store(false);
+    std::lock_guard<std::mutex> lock(mtx_);
+    inspection_cm_ = 0;
+    stop_pending_ = false;
+    goal_pending_ = false;
+    reset_pending_ = false;
+    measurement_pending_ = false;
 }
 
-void MapClient::requestExplore(bool enabled) {
+void MapClient::requestStop() {
     std::lock_guard<std::mutex> lock(mtx_);
-    want_explore_ = enabled;
-    mode_pending_ = !enabled || connected_.load();
-    // Asking for a mode cancels a tap that has not gone out yet: the two would
-    // otherwise arrive in whichever order the socket felt like.
+    stop_pending_ = true;
     goal_pending_ = false;
+    inspection_cm_ = 0;
+}
+
+void MapClient::requestInspection(uint16_t distance_cm) {
+    std::lock_guard<std::mutex> lock(mtx_);
+    if (!connected_.load()) return;
+    inspection_cm_ = distance_cm;
+    goal_pending_ = false;
+    stop_pending_ = false;
+}
+
+bool MapClient::sendInspection() {
+    uint16_t cm;
+    {
+        std::lock_guard<std::mutex> lock(mtx_);
+        cm = inspection_cm_;
+        inspection_cm_ = 0;
+    }
+    if (cm == 0) return true;
+    const mapproto::FrameHeader header{mapproto::MSG_INSPECT, sizeof(cm)};
+    uint8_t bytes[sizeof(header) + sizeof(cm)];
+    std::memcpy(bytes, &header, sizeof(header));
+    std::memcpy(bytes + sizeof(header), &cm, sizeof(cm));
+    return conn_.sendAll(bytes, sizeof(bytes)) == TcpConnection::Result::Ok;
 }
 
 void MapClient::requestGoal(float x, float y) {
@@ -38,29 +65,23 @@ void MapClient::requestGoal(float x, float y) {
     goal_x_ = x;
     goal_y_ = y;
     goal_pending_ = true;
-    // Same reasoning the other way round. A tap is also how the operator leaves
-    // exploring, so a queued "start exploring" must not follow it out.
-    mode_pending_ = false;
-    want_explore_ = false;
+    stop_pending_ = false;
+    inspection_cm_ = 0;
 }
 
-bool MapClient::sendMode() {
-    bool enabled = false;
+bool MapClient::sendStop() {
     {
         std::lock_guard<std::mutex> lock(mtx_);
-        if (!mode_pending_) return true;
-        enabled = want_explore_;
-        mode_pending_ = false;
+        if (!stop_pending_) return true;
+        stop_pending_ = false;
     }
-    mapproto::FrameHeader header{mapproto::MSG_MODE, 1};
-    uint8_t body = enabled ? mapproto::MODE_EXPLORE : mapproto::MODE_MANUAL;
+    const mapproto::FrameHeader header{mapproto::MSG_MODE, 1};
     uint8_t bytes[sizeof(header) + 1];
     std::memcpy(bytes, &header, sizeof(header));
-    bytes[sizeof(header)] = body;
+    bytes[sizeof(header)] = mapproto::MODE_MANUAL;
     if (conn_.sendAll(bytes, sizeof(bytes)) == TcpConnection::Result::Ok) return true;
-    // Reconnect may retry cancellation, but never starts a stale inspection.
     std::lock_guard<std::mutex> lock(mtx_);
-    mode_pending_ = !enabled; // retry STOP only; a one-shot inspection must not replay
+    if (!goal_pending_ && inspection_cm_ == 0) stop_pending_ = true;
     return false;
 }
 
@@ -69,8 +90,9 @@ void MapClient::requestResetSlam() {
     reset_pending_ = true;
     // Everything queued behind it refers to the map being thrown away.
     goal_pending_ = false;
-    mode_pending_ = false;
-    want_explore_ = false;
+    stop_pending_ = false;
+    measurement_pending_ = false;
+    inspection_cm_ = 0;
 }
 
 bool MapClient::sendReset() {
@@ -105,7 +127,8 @@ void MapClient::sendPendingRequests() {
     // The reset first: it cancels the other two, and anything that slipped in
     // beside it belongs to the map about to be discarded.
     if (!sendReset()) return;
-    if (!sendMode()) return;
+    if (!sendStop()) return;
+    if (!sendInspection()) return;
     if (!sendMeasurement()) return;
     sendGoal();
 }
@@ -179,7 +202,16 @@ void MapClient::loop() {
     auto next_attempt = std::chrono::steady_clock::now();
     while (running_.load()) {
         if (!conn_.connected()) {
-            if (connected_.exchange(false)) emit statusChanged(false);
+            if (connected_.exchange(false)) {
+                {
+                    std::lock_guard<std::mutex> lock(mtx_);
+                    inspection_cm_ = 0;
+                    goal_pending_ = false;
+                    reset_pending_ = false;
+                    measurement_pending_ = false;
+                }
+                emit statusChanged(false);
+            }
             if (std::chrono::steady_clock::now() < next_attempt) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(50));
                 continue;
@@ -197,13 +229,6 @@ void MapClient::loop() {
             if (conn_.connectTo(host, port, kConnectTimeoutMs)) {
                 connected_.store(true);
                 emit statusChanged(true);
-                // Re-assert whatever the operator last asked for: the robot may
-                // have restarted, and the button on screen has to stay true. Only
-                // the mode -- a tap is tied to a moment, not to a wish.
-                std::lock_guard<std::mutex> lock(mtx_);
-                mode_pending_ = true;
-                goal_pending_ = false;
-                reset_pending_ = false;
             }
             continue;
         }

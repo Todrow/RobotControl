@@ -74,9 +74,12 @@ class Commands:
         except OSError:
             pass
 
-    def close(self):
+    def silence(self):
         self.running = False
         self.thread.join()
+
+    def close(self):
+        self.silence()
         self.socket.close()
 
 
@@ -116,20 +119,25 @@ def main(executable):
                     travelled = until_map(maps, lambda m: m[0] > .20)
                     command.wanted = (0, 0.)
                     print("Manual commands move the mapped robot: x=%.3f" % travelled[0])
-                    # Unexpected loss, while the map connection stays up.
-                    command.close()
-                    command = None
+                    # The link test button stops sending commands without closing TCP.
+                    command.silence()
                     until_map(maps, lambda m: m[4] == 3)
                     returned = until_map(maps, lambda m: m[4] == 0 and m[0] < .12, 20)
+                    command.close()
                     print("Lost command link returns along recorded route: x=%.3f" % returned[0])
                     command = Commands(cp)
                     until_map(maps, lambda m: m[4] == 0)
                     maps.sendall(struct.pack("<HI", 5, 0))
                     for _ in range(3):
                         read_map(maps)
-                    # The existing autonomy request runs the 50 cm inspection.
-                    maps.sendall(struct.pack("<HI", 2, 1)+b"\x01")
+                    # A map request can span multiple TCP polls. Use a custom distance.
+                    request = struct.pack("<HIH", 6, 2, 60)
+                    maps.sendall(request[:3])
+                    time.sleep(.10)
+                    maps.sendall(request[3:])
                     until_map(maps, lambda m: m[4] == 1)
+                    command.close()
+                    command = None
                     farthest = returned[0]
                     deadline = time.monotonic()+60
                     while time.monotonic() < deadline:
@@ -139,7 +147,7 @@ def main(executable):
                             break
                     else:
                         raise AssertionError("inspection failed to return: %r" % (m,))
-                    assert farthest-returned[0] > .30, (farthest, returned)
+                    assert .51 < farthest-returned[0] < .76, (farthest, returned)
                     assert math.hypot(m[0]-returned[0], m[1]-returned[1]) < .15, m
                     print("Inspection drives out, measures, turns and returns: max x=%.3f, end=(%.3f, %.3f)" % (farthest, m[0], m[1]))
                     # NaN goal must be rejected before float-to-grid conversion.
@@ -154,7 +162,7 @@ def main(executable):
                     assert process.poll() is None, "malformed goal crashed the server"
                 time.sleep(.3)
                 data = b"".join(p.read_bytes() for p in (root/"logs").glob("*.log"))
-                assert b"sample mode=" in data and b"measurement id=" in data, data[-1000:]
+                assert b"sample mode=" in data and b"sonar_mm=-1" in data, data[-1000:]
                 assert b"measurement id=1 " in data and b"measurement id=2 " in data, data[-1000:]
                 startup_log = (root/"server.txt").read_text(encoding="utf-8", errors="replace").split("[cmd] FORWARD", 1)[0]
                 assert "requesting recorded-route return" not in startup_log, startup_log

@@ -10,8 +10,8 @@ int main() {
     const auto check = [&](bool c, const char* m) { if (!c) { std::puts(m); ++failures; } };
     RobotFootprint hull;
     check(std::fabs(hull.clearanceMm(.165f, 0)-100) < .01f, "front clearance uses measured 65 mm");
-    check(std::fabs(hull.clearanceMm(-.230f, 0)-100) < .01f, "rear clearance uses measured 130 mm");
-    check(std::fabs(hull.clearanceMm(0, .215f)-100) < .01f, "side clearance uses measured 115 mm");
+    check(std::fabs(hull.clearanceMm(-.235f, 0)-100) < .01f, "rear clearance uses 135 mm");
+    check(std::fabs(hull.clearanceMm(0, .214f)-100) < .01f, "side clearance uses 114 mm");
     check(hull.clearanceMm(.165f, .215f) > 140, "corner clearance is Euclidean");
     int raw = 0, mv = 0;
     check(parseLightTelemetry("LIGHT:2048|MV:1250", raw, mv) && raw == 2048 && mv == 1250,

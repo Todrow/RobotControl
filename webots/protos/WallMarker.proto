@@ -1,0 +1,22 @@
+#VRML_SIM R2025a utf8
+
+PROTO WallMarker [
+  field SFVec3f translation 0 0 0.1
+  field SFRotation rotation 0 0 1 0
+  field MFString image ["../textures/tag-01.png"]
+] {
+  Pose {
+    translation IS translation
+    rotation IS rotation
+    children [
+      Shape {
+        appearance PBRAppearance {
+          baseColorMap ImageTexture { url IS image }
+          roughness 0.8
+          metalness 0
+        }
+        geometry Plane { size 0.205 0.084 }
+      }
+    ]
+  }
+}

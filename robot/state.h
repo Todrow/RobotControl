@@ -22,10 +22,9 @@
 #include <vector>
 
 #include "protocol.h"
+#include "systems/rpi/imu/orientation.h"
 #include "control/auto/map_types.h"
-#include "control/safety/drive_gate.h"
-#include "control/safety/obstacle_check.h"
-#include "systems/rpi/lidar/lidar_distances.h"
+#include "control/safety/obstacle_state.h"
 #include "systems/rpi/lidar/scan.h"
 
 // Who is driving. The control loop is the only writer of `mode`: a button or a
@@ -36,143 +35,6 @@ enum class ControlMode : uint8_t {
     Explore = 1,
     Goto = 2,
     Return = 3,
-};
-
-// Latest obstacle verdict: the lidar thread writes, the control loop and
-// telemetry read.
-class ObstacleState {
-public:
-    // Acquisition updates measured closing speeds. forCommand() also includes
-    // requested speed immediately and publishes the same verdict to telemetry.
-    // A blocked command retains its stopping envelope until it is released or
-    // changed: holding full throttle cannot make the robot judder into a wall.
-    void update(const LidarDistances& distances, const BrakingZone& zone, float commanded_mm_s,
-                proto::Direction commanded_direction,
-                std::chrono::steady_clock::time_point stamp = std::chrono::steady_clock::now(),
-                const LidarDistances* turning = nullptr) {
-        SectorSpeeds closing{};  // zero-initialised: "gap steady" until proven otherwise
-        const float dt =
-            have_prev_ ? std::chrono::duration<float>(stamp - prev_time_).count() : 0.0f;
-        // A gap in the scan stream (lidar reopened, thread stalled) makes the
-        // difference meaningless and would fake a huge speed: drop the running
-        // estimate and re-seed from the next pair. The upper bound clears the
-        // slowest supported lidar period (1 s) with scheduling headroom.
-        if (have_prev_ && dt > 0.005f && dt < 1.5f) {
-            for (size_t s = 0; s < proto::SECTOR_COUNT; ++s) {
-                const float d_now = distanceAt(distances, static_cast<int>(s));
-                const float d_prev = distanceAt(prev_distances_, static_cast<int>(s));
-                float raw = 0.0f;
-                if (std::isfinite(d_now) && d_now > 0.0f && std::isfinite(d_prev) && d_prev > 0.0f)
-                    raw = (d_prev - d_now) / dt;  // > 0 when the gap is shrinking
-                // The nearest point in a 60-degree wedge hops between scans, so
-                // the raw derivative is noisy: smooth it before it drives STOP.
-                closing_ema_[s] = kSpeedSmoothing * raw + (1.0f - kSpeedSmoothing) * closing_ema_[s];
-                closing[s] = closing_ema_[s];
-            }
-        } else {
-            closing_ema_.fill(0.0f);
-        }
-        const float floor = commanded_mm_s > 0.0f ? commanded_mm_s : 0.0f;
-        const unsigned driven = sectorsDrivenInto(commanded_direction);
-        for (int sector = 0; sector < proto::SECTOR_COUNT; ++sector) {
-            if ((driven & sectorBit(sector)) == 0) continue;
-            float& c = closing[static_cast<size_t>(sector)];
-            c = std::max(c, floor);
-        }
-
-        // Sector minima jump during rotation even beside a static wall. The
-        // minimum gap around the WHOLE swept circle is invariant under a pure
-        // pivot, and measures real closing without that artificial derivative.
-        const auto& turn_ranges = turning ? *turning : distances;
-        float turn_min = std::numeric_limits<float>::infinity();
-        for (int s = 0; s < proto::SECTOR_COUNT; ++s) {
-            const float d = distanceAt(turn_ranges, s);
-            if (std::isfinite(d)) turn_min = std::min(turn_min, d);
-        }
-        float turn_closing = 0.0f;
-        if (have_prev_ && dt > .005f && dt < 1.5f &&
-            std::isfinite(turn_min) && std::isfinite(previous_turn_min_))
-            turn_closing = std::max(0.0f, (previous_turn_min_ - turn_min) / dt);
-        previous_turn_min_ = turn_min;
-
-
-        prev_distances_ = distances;
-        prev_time_ = stamp;
-        have_prev_ = true;
-
-        std::lock_guard<std::mutex> lock(mutex_);
-        const auto driven_demand = sectorsDrivenInto(demand_.direction);
-        for (int s = 0; s < proto::SECTOR_COUNT; ++s)
-            if (driven_demand & sectorBit(s))
-                closing[s] = std::max(closing[s], demand_.speed * zone.max_speed_mm_s);
-        turn_distances_ = turning ? *turning : distances;
-        turn_closing_ = turn_closing;
-        auto verdict_speeds = closing;
-        if (turns(demand_.direction)) verdict_speeds.fill(turn_closing);
-        if (!pivot(demand_.direction))
-            for (int s = 0; s < proto::SECTOR_COUNT; ++s)
-                if (driven_demand & sectorBit(s))
-                    verdict_speeds[s] = std::max(verdict_speeds[s], demand_.speed * zone.max_speed_mm_s);
-        statuses_ = evaluate(turns(demand_.direction) ? turn_distances_ : distances, zone, verdict_speeds);
-        distances_ = distances;
-        closing_ = closing;
-        updated_at_ = stamp;
-        have_sample_ = true;
-    }
-
-    // Anything older than max_age reads as Unknown. A lidar thread that died or
-    // hung inside its driver would otherwise keep serving its last verdict
-    // forever, and a stale "clear" is exactly the reading that drives a robot
-    // into a wall through the drive gate.
-    SectorStatuses statuses(std::chrono::milliseconds max_age) const {
-        const auto now = std::chrono::steady_clock::now();
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (!have_sample_ || now - updated_at_ > max_age) return unknownStatuses();
-        return statuses_;
-    }
-
-    SectorStatuses forCommand(const proto::DriveCommand& command, const BrakingZone& zone,
-                              std::chrono::milliseconds max_age) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        demand_ = command;
-        if (!have_sample_ || std::chrono::steady_clock::now() - updated_at_ > max_age)
-            return unknownStatuses();
-        auto closing = closing_;
-        if (turns(command.direction)) closing.fill(turn_closing_);
-        const auto driven = sectorsDrivenInto(command.direction);
-        for (int s = 0; s < proto::SECTOR_COUNT; ++s)
-            if (!pivot(command.direction) && (driven & sectorBit(s)))
-                closing[s] = std::max(closing[s], command.speed * zone.max_speed_mm_s);
-        statuses_ = evaluate(turns(command.direction) ? turn_distances_ : distances_, zone, closing);
-        return statuses_;
-    }
-
-private:
-    static bool pivot(proto::Direction d) { return d == proto::Direction::LEFT || d == proto::Direction::RIGHT; }
-    proto::DriveCommand demand_{proto::Direction::STOP, 0.0f};
-    static bool turns(proto::Direction d) {
-        return d != proto::Direction::STOP && d != proto::Direction::FORWARD && d != proto::Direction::BACKWARD;
-    }
-    LidarDistances turn_distances_;
-    float previous_turn_min_ = std::numeric_limits<float>::infinity(); // acquisition thread only
-    float turn_closing_ = 0.0f;
-    LidarDistances distances_;
-    SectorSpeeds closing_{};
-    // How much of a fresh derivative to trust each scan: lower is smoother but
-    // lags a real approach; 0.4 keeps the response within a couple of scans.
-    static constexpr float kSpeedSmoothing = 0.4f;
-
-    mutable std::mutex mutex_;
-    SectorStatuses statuses_ = unknownStatuses();
-    std::chrono::steady_clock::time_point updated_at_{};
-    bool have_sample_ = false;
-
-    // Touched only by update(), i.e. only by the lidar thread -- outside the
-    // mutex, which guards just the published verdict above.
-    LidarDistances prev_distances_{};
-    std::chrono::steady_clock::time_point prev_time_{};
-    bool have_prev_ = false;
-    SectorSpeeds closing_ema_{};
 };
 
 // Full revolutions from the lidar, for SLAM only. Separate from ObstacleState on
@@ -202,41 +64,6 @@ public:
 private:
     mutable std::mutex mutex_;
     LaserScan scan_;
-};
-
-// Latest yaw heading off the ESP32's gyro, single most-recent sample. The
-// control loop parses it from the same UART line that carries drive commands
-// (DriveController::takeYawHeadingDeg) and drops it here; the SLAM thread
-// reads it once per revolution to seed the rotation search -- see
-// control/auto/slam.cpp. There is deliberately no history: SLAM only ever
-// needs "the latest we know", and it keeps its own baseline to difference
-// against between one accepted scan and the next.
-class ImuState {
-public:
-    using Clock = std::chrono::steady_clock;
-
-    // Written only by the control loop thread.
-    void publish(float yaw_heading_deg) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        yaw_heading_deg_ = yaw_heading_deg;
-        updated_at_ = Clock::now();
-        have_sample_ = true;
-    }
-
-    // Empty if the ESP32 has never reported a heading, or has gone quiet for
-    // longer than max_age -- a stale reading would seed SLAM with a rotation
-    // the robot never actually made.
-    std::optional<float> yawHeadingDeg(std::chrono::milliseconds max_age) const {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (!have_sample_ || Clock::now() - updated_at_ > max_age) return std::nullopt;
-        return yaw_heading_deg_;
-    }
-
-private:
-    mutable std::mutex mutex_;
-    float yaw_heading_deg_ = 0.0f;
-    Clock::time_point updated_at_{};
-    bool have_sample_ = false;
 };
 
 // What SLAM knows. Published as an immutable snapshot behind a shared_ptr: the
@@ -376,6 +203,21 @@ private:
 };
 
 struct RobotState {
+    void publishSonarMm(int mm) {
+        std::lock_guard<std::mutex> lock(sonar_mutex);
+        sonar_mm = mm;
+        sonar_stamp = std::chrono::steady_clock::now();
+    }
+    std::optional<int> freshSonarMm() const {
+        std::lock_guard<std::mutex> lock(sonar_mutex);
+        if (sonar_mm < 0 || std::chrono::steady_clock::now() - sonar_stamp >
+                           std::chrono::milliseconds(250)) return std::nullopt;
+        return sonar_mm;
+    }
+    mutable std::mutex sonar_mutex;
+    int sonar_mm = -1;
+    std::chrono::steady_clock::time_point sonar_stamp;
+    std::atomic<int> inspection_distance_cm{0}; // zero selects the server default
     std::atomic<uint64_t> measurement_requested{0};
     std::atomic<uint64_t> measurement_completed{0};
     std::atomic<uint64_t> measurement_failed{0};
@@ -405,7 +247,7 @@ struct RobotState {
 
     ObstacleState obstacles;  // lidar -> control loop, telemetry
     ScanState scans;          // lidar -> SLAM
-    ImuState imu;             // ESP32 gyro (via drive UART) -> SLAM
+    imu::Orientation imu;     // Raw IMU or fused ESP32 heading history for SLAM
     MapState map;             // SLAM  -> explorer, map channel
     AutonomyState autonomy;   // explorer -> control loop
 

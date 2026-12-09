@@ -4,6 +4,8 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <type_traits>
+#include <utility>
 
 #include "systems/rpi/lidar/lidar_distances.h"
 #include "systems/rpi/lidar/scan.h"
@@ -23,6 +25,20 @@ struct Result {
     LaserScan scan;
     LidarDistances distances;
     LidarDistances turn_distances;
+};
+
+// Hardware SDK points carry a timestamp. Simulated points are simultaneous.
+template <class Point, class = void>
+struct PointTimestamp {
+    static std::chrono::steady_clock::time_point read(const Point&) { return {}; }
+};
+
+template <class Point>
+struct PointTimestamp<Point, std::void_t<decltype(std::declval<Point>().stamp)>> {
+    static std::chrono::steady_clock::time_point read(const Point& point) {
+        return std::chrono::steady_clock::time_point(std::chrono::duration_cast<
+            std::chrono::steady_clock::duration>(std::chrono::nanoseconds(point.stamp)));
+    }
 };
 
 template <class Points>
@@ -49,7 +65,7 @@ Result convert(const Points& points, float clamp_mm, float offset, bool mirror,
         nearest[sector] = std::min(nearest[sector], std::max(0.01f, footprint.clearanceMm(x, y)));
         turning[sector] = std::min(turning[sector],
             std::max(0.01f, static_cast<float>(p.distance) - footprint.radiusM() * 1000.0f));
-        out.scan.points.push_back({x, y});
+        out.scan.points.push_back({x, y, PointTimestamp<std::decay_t<decltype(p)>>::read(p)});
     }
     std::array<float, proto::SECTOR_COUNT> values;
     for (int s = 0; s < proto::SECTOR_COUNT; ++s) {

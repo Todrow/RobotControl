@@ -6,6 +6,8 @@
 #include <cstdlib>
 #include <thread>
 
+#include "systems/rpi/lidar/scan_processing.h"
+
 namespace {
 volatile std::sig_atomic_t stopping = 0;
 void requestStop(int) { stopping = 1; }
@@ -25,23 +27,62 @@ int main(int argc, char** argv) {
     options.command_port = static_cast<uint16_t>(std::strtoul(argv[1], nullptr, 10));
     options.drive_uart.enabled = true;
     options.drive_uart.device = argv[2];
+    options.drive_uart.imu_telemetry = true;
     RobotState state;
     state.measurement_requested.store(1);
     VideoTarget target("");
     std::thread loop([&] { runControlLoop(options, state, target); });
     auto moving_since = std::chrono::steady_clock::time_point{};
     const std::string scenario = argc == 4 ? argv[3] : "clear";
+    const bool pivot_fixture = scenario == "pivot" || scenario == "pivot-close";
+    lidar_processing::Result fixture;
+    if (pivot_fixture) {
+        struct Beam {
+            float angle;
+            uint16_t distance;
+            int intensity;
+        };
+        std::vector<Beam> rays;
+        for (int angle = 0; angle < 360; angle += 10)
+            rays.push_back({static_cast<float>(angle), 1500, 100});
+        const auto radius_mm = static_cast<uint16_t>(options.lidar.footprint.radiusM() * 1000.0f);
+        rays.front().distance = radius_mm + (scenario == "pivot" ? 31 : 10);
+        fixture = lidar_processing::convert(rays, 1500, 0, false, options.lidar.footprint);
+    }
     bool light_reported = false;
+    bool imu_reported = false;
+    bool fused_reported = false;
+    bool fused_stale_reported = false;
     while (state.running.load() && !stopping) {
         const auto now = std::chrono::steady_clock::now();
+        if (scenario == "imu") {
+            const auto samples = state.imu.recent(now);
+            if (!samples.empty() && !fused_reported) {
+                std::printf("IMU_RECORDED deg=%.2f\n", samples.back().radians * 180.0 / imu::kPi);
+                fused_reported = true;
+            } else if (samples.empty() && fused_reported && !fused_stale_reported) {
+                std::printf("IMU_STALE\n");
+                fused_stale_reported = true;
+            }
+        }
         if (!light_reported && state.measurement_completed.load() == 1) {
             std::printf("LIGHT_RECORDED raw=%.0f mv=%d\n", state.light_value.load(), state.light_millivolts.load());
             light_reported = true;
         }
+        if (!imu_reported) {
+            const auto samples = state.imu.recent(now);
+            if (samples.size() >= 2 && samples.back().radians > .02) {
+                std::printf("IMU_ROTATION %+.4f rad\n", samples.back().radians);
+                imu_reported = true;
+            }
+        }
         if (state.drive_direction.load() != proto::Direction::STOP &&
             moving_since == std::chrono::steady_clock::time_point{}) moving_since = now;
         const bool moved = moving_since != std::chrono::steady_clock::time_point{};
-        if (scenario != "none" && !(scenario == "stale" && moved)) {
+        if (pivot_fixture) {
+            state.obstacles.update(fixture.distances, options.lidar.zone, 0, proto::Direction::STOP,
+                now, &fixture.turn_distances, &fixture.scan, options.lidar.footprint);
+        } else if (scenario != "none" && !(scenario == "stale" && moved)) {
             const bool obstacle = scenario == "obstacle" && moved &&
                 now-moving_since > std::chrono::milliseconds(100);
             state.obstacles.update({obstacle ? 50.0f : 2000.0f, 2000, 2000, 2000, 2000, 2000},

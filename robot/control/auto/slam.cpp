@@ -6,6 +6,7 @@
 #include <memory>
 
 #include "systems/rpi/link/socket_utils.h"
+#include "systems/rpi/lidar/rotation_compensation.h"
 
 namespace {
 
@@ -41,11 +42,7 @@ constexpr float kSameSurfaceStepM = 0.25f;
 // single scan into tens of thousands of ray-casts.
 constexpr int kMaxInterpolatedBeams = 8;
 
-float wrapAngle(float radians) noexcept {
-    while (radians > kPi) radians -= 2.0f * kPi;
-    while (radians < -kPi) radians += 2.0f * kPi;
-    return radians;
-}
+float wrapAngle(float radians) noexcept { return std::remainder(radians, 2.0f * kPi); }
 
 }  // namespace
 
@@ -92,9 +89,21 @@ float Slam::scoreAt(const LaserScan& scan, const Pose2D& pose, bool coarse) cons
 }
 
 Pose2D Slam::searchAround(const LaserScan& scan, const Pose2D& seed, float step_m, float step_rad,
-                          int radius_xy, int radius_theta, bool coarse, float& best_score) const {
+                          int radius_xy, int radius_theta, bool coarse, float& best_score,
+                          std::optional<float> heading_prior, float translation_limit) const {
+    const auto rank = [&](float score, const Pose2D& candidate) {
+        if (score <= 0.0f) return score;
+        if (translation_limit > 0.0f)
+            score -= .07f * std::hypot(candidate.x-pose_.x, candidate.y-pose_.y);
+        if (!heading_prior) return score;
+        const float error = std::fabs(wrapAngle(candidate.theta - *heading_prior));
+        // A small tie-break in favour of IMU-consistent rotations. Strong lidar
+        // evidence can still correct drift. Keep raw lidar score for acceptance.
+        return score - std::min(0.06f, error * 0.15f);
+    };
     Pose2D best = seed;
     best_score = scoreAt(scan, seed, coarse);
+    float best_rank = rank(best_score, seed);
     for (int dt = -radius_theta; dt <= radius_theta; ++dt) {
         for (int dy = -radius_xy; dy <= radius_xy; ++dy) {
             for (int dx = -radius_xy; dx <= radius_xy; ++dx) {
@@ -103,8 +112,12 @@ Pose2D Slam::searchAround(const LaserScan& scan, const Pose2D& seed, float step_
                 candidate.x = seed.x + static_cast<float>(dx) * step_m;
                 candidate.y = seed.y + static_cast<float>(dy) * step_m;
                 candidate.theta = wrapAngle(seed.theta + static_cast<float>(dt) * step_rad);
+                if (translation_limit > 0.0f &&
+                    std::hypot(candidate.x-pose_.x, candidate.y-pose_.y) > translation_limit) continue;
                 const float score = scoreAt(scan, candidate, coarse);
-                if (score > best_score) {
+                const float candidate_rank = rank(score, candidate);
+                if (candidate_rank > best_rank) {
+                    best_rank = candidate_rank;
                     best_score = score;
                     best = candidate;
                 }
@@ -299,8 +312,8 @@ void Slam::rebuildFields() {
     }
 }
 
-bool Slam::update(const LaserScan& scan, std::optional<float> yaw_heading_deg, bool stationary) {
-    if (yaw_heading_deg && !std::isfinite(*yaw_heading_deg)) yaw_heading_deg.reset();
+bool Slam::update(const LaserScan& scan, std::optional<imu::Heading> heading, bool stationary) {
+    if (heading && !std::isfinite(heading->radians)) heading.reset();
     score_ = 0.0f;
     if (static_cast<int>(scan.points.size()) < options_.min_points) return false;
     for (const auto& p : scan.points)
@@ -315,17 +328,11 @@ bool Slam::update(const LaserScan& scan, std::optional<float> yaw_heading_deg, b
         rebuildFields();
         started_ = true;
         score_ = 1.0f;
-        have_heading_ = yaw_heading_deg.has_value();
-        if (have_heading_) last_heading_deg_ = *yaw_heading_deg;
+        last_heading_ = heading;
+        last_scan_stamp_ = scan.stamp;
         return true;
     }
 
-    // Zero rotation is the old seed, and still the only option once no gyro
-    // baseline is available. With one, the search starts from where the gyro
-    // says the robot actually turned to since the last accepted scan -- a
-    // better guess, not a smaller window; searchAround below still covers the
-    // full options_.search_radius_deg around it, for whenever the gyro is
-    // wrong (or, mid-session, has just come back after being absent).
     if (stationary) {
         // No commanded motion for longer than the stopping/scan settling time.
         // Wobbling optics and moving people must not move the robot on its map.
@@ -333,16 +340,22 @@ bool Slam::update(const LaserScan& scan, std::optional<float> yaw_heading_deg, b
         // after carrying the chassis by hand.
         score_ = scoreAt(scan, pose_, false);
         if (score_ < options_.min_score) return false;
-        have_heading_ = yaw_heading_deg.has_value();
-        if (have_heading_) last_heading_deg_ = *yaw_heading_deg;
+        last_heading_ = heading;
+        last_scan_stamp_ = scan.stamp;
         integrate(scan, pose_);
         rebuildFields();
         return true;
     }
     Pose2D seed = pose_;
-    if (have_heading_ && yaw_heading_deg.has_value()) {
-        const float delta_deg = *yaw_heading_deg - last_heading_deg_;
-        seed.theta = wrapAngle(pose_.theta + delta_deg * kPi / 180.0f);
+    std::optional<float> heading_prior;
+    if (heading && last_heading_ && heading->segment == last_heading_->segment &&
+        heading->stamp > last_heading_->stamp &&
+        heading->stamp - last_heading_->stamp <= std::chrono::milliseconds(700)) {
+        const double delta = heading->radians - last_heading_->radians;
+        if (std::isfinite(delta)) {
+            seed.theta = wrapAngle(pose_.theta + static_cast<float>(std::remainder(delta, 2.0*imu::kPi)));
+            heading_prior = seed.theta;
+        }
     }
 
     // Three passes, wide and blurred first, then narrow and sharp. A single pass
@@ -354,17 +367,25 @@ bool Slam::update(const LaserScan& scan, std::optional<float> yaw_heading_deg, b
     const float coarse_step_rad = 6.0f * kPi / 180.0f;
     const int coarse_turns =
         std::max(1, static_cast<int>(options_.search_radius_deg / 6.0f + 0.5f));
+    const float elapsed = std::chrono::duration<float>(scan.stamp - last_scan_stamp_).count();
+    const float translation_limit = options_.max_translation_speed_mps > 0 && elapsed > 0 ?
+        std::min(options_.search_radius_m,
+                 options_.max_translation_speed_mps * elapsed + OccupancyGrid::kResolution * .5f) : 0;
 
     float score = 0.0f;
     Pose2D best = searchAround(scan, seed, coarse_step, coarse_step_rad, coarse_radius,
-                               coarse_turns, true, score);
+                               coarse_turns, true, score, heading_prior, translation_limit);
     best = searchAround(scan, best, OccupancyGrid::kResolution, 2.0f * kPi / 180.0f, 4, 3, false,
-                        score);
+                        score, heading_prior, translation_limit);
     best = searchAround(scan, best, OccupancyGrid::kResolution / 4.0f, 0.5f * kPi / 180.0f, 3, 3,
-                        false, score);
+                        false, score, heading_prior, translation_limit);
 
+    // Let updateWithImu retry the original beams when the orientation
+    // disagrees. A corrected scan can itself be distorted by a bad gyro.
+    constexpr float max_heading_disagreement = 20.0f * kPi / 180.0f;
     score_ = score;
-    if (score < options_.min_score) {
+    if (score < options_.min_score || (heading_prior &&
+        std::fabs(wrapAngle(best.theta - *heading_prior)) > max_heading_disagreement)) {
         // Lost. Keep the last good pose (and the last good heading baseline)
         // and leave the map untouched: a scan written at the wrong place is
         // permanent damage, while a skipped scan costs one cycle and the next
@@ -374,14 +395,21 @@ bool Slam::update(const LaserScan& scan, std::optional<float> yaw_heading_deg, b
     }
 
     pose_ = best;
-    have_heading_ = yaw_heading_deg.has_value();
-    if (yaw_heading_deg.has_value()) {
-        have_heading_ = true;
-        last_heading_deg_ = *yaw_heading_deg;
-    }
+    last_heading_ = heading;
+    last_scan_stamp_ = scan.stamp;
     integrate(scan, pose_);
     rebuildFields();
     return true;
+}
+
+bool Slam::updateWithImu(const LaserScan& raw, const std::vector<imu::Heading>& history,
+                         bool stationary) {
+    const auto heading = imu::headingAt(history, raw.stamp);
+    if (!heading || stationary) return update(raw, heading, stationary);
+    LaserScan corrected = raw;
+    const bool compensated = compensateScanRotation(corrected, history, *heading);
+    if (update(compensated ? corrected : raw, heading)) return true;
+    return update(raw);
 }
 
 void Slam::reset() {
@@ -393,8 +421,8 @@ void Slam::reset() {
     coarse_known_.clear();
     score_ = 0.0f;
     started_ = false;
-    have_heading_ = false;
-    last_heading_deg_ = 0.0f;
+    last_heading_.reset();
+    last_scan_stamp_ = {};
 }
 
 void runSlam(const RobotOptions& options, RobotState& state) {
@@ -407,16 +435,10 @@ void runSlam(const RobotOptions& options, RobotState& state) {
         return;
     }
     std::printf(
-        "[slam] scan matching, gyro-seeded rotation when the ESP32 reports one; %dx%d cells at "
+        "[slam] scan matching; IMU correction when fresh timestamps are available; %dx%d cells at "
         "%.0f cm\n",
         OccupancyGrid::kCells, OccupancyGrid::kCells,
         static_cast<double>(OccupancyGrid::kResolution * 100.0f));
-
-    // How stale a gyro reading may be before it is worth seeding a search with.
-    // Generous next to the 100 ms the ESP32 reports at: this only has to catch
-    // the drive UART going quiet (disabled, disconnected, ESP32 rebooting), not
-    // ordinary scheduling jitter between one control-loop poll and the next.
-    constexpr auto kImuMaxAge = std::chrono::milliseconds(500);
 
     Slam slam(options.slam);
     LaserScan scan;
@@ -450,9 +472,24 @@ void runSlam(const RobotOptions& options, RobotState& state) {
 
         const auto scan_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
             scan.stamp.time_since_epoch()).count();
+        auto now = net::Clock::now();
+        auto headings = state.imu.recent(now);
         const bool stationary = scan_ns > state.last_drive_motion_ns.load() + 400000000LL;
-        const bool tracking = net::Clock::now() - scan.stamp <= std::chrono::milliseconds(500) &&
-            slam.update(scan, state.imu.yawHeadingDeg(kImuMaxAge), stationary);
+        if (!stationary && !headings.empty()) {
+            auto last_beam = scan.stamp;
+            for (const auto& point : scan.points) last_beam = std::max(last_beam, point.stamp);
+            // Give the next UART read time to bracket the last ray. This wait
+            // runs only in the mapping thread.
+            const auto deadline = now + std::chrono::milliseconds(30);
+            while (!headings.empty() && headings.back().stamp < last_beam && now < deadline &&
+                   state.running.load()) {
+                net::sleepUntil(now + std::chrono::milliseconds(5), state.running);
+                now = net::Clock::now();
+                headings = state.imu.recent(now);
+            }
+        }
+        const bool tracking = now - scan.stamp <= std::chrono::milliseconds(500) &&
+            slam.updateWithImu(scan, headings, stationary);
         if (tracking) {
             accepted_stamp = scan.stamp;
             rejected_in_a_row = 0;

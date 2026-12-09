@@ -112,6 +112,18 @@ std::vector<uint8_t> buildFrame(const MapSnapshot& snapshot, ControlMode mode,
 // connection has to come down -- there is no resynchronisation in a stream with
 // no message boundaries beyond the lengths themselves.
 bool handleRequest(net::Socket& client, const mapproto::FrameHeader& header, RobotState& state) {
+    if (header.type == mapproto::MSG_INSPECT && header.length == sizeof(uint16_t)) {
+        uint16_t cm = 0;
+        if (net::recvExact(client.get(), &cm, sizeof(cm),
+                           net::Clock::now() + std::chrono::seconds(1), state.running) != net::IoResult::Ok)
+            return false;
+        if (cm < mapproto::MIN_INSPECTION_CM || cm > mapproto::MAX_INSPECTION_CM) return false;
+        if (!state.command_link_up.load() || state.mode.load() != ControlMode::Manual) return true;
+        state.inspection_distance_cm.store(cm);
+        state.mode_requested.store(ControlMode::Explore);
+        std::printf("[inspection] operator requested %u cm\n", static_cast<unsigned>(cm));
+        return true;
+    }
     if (header.type == mapproto::MSG_MEASURE && header.length == 0) {
         const auto now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
             net::Clock::now().time_since_epoch()).count();
@@ -130,6 +142,12 @@ bool handleRequest(net::Socket& client, const mapproto::FrameHeader& header, Rob
             return false;
         // A request, not a decision: the control loop reads this and decides, so
         // the operator taking the stick still wins.
+        if (wanted == mapproto::MODE_EXPLORE) {
+            if (!state.command_link_up.load() || state.mode.load() != ControlMode::Manual) return true;
+            state.inspection_distance_cm.store(0);
+        } else if (wanted != mapproto::MODE_MANUAL) {
+            return false;
+        }
         state.mode_requested.store(wanted == mapproto::MODE_EXPLORE ? ControlMode::Explore
                                                                    : ControlMode::Manual);
         std::printf("[map] operator requested %s\n",
@@ -145,6 +163,7 @@ bool handleRequest(net::Socket& client, const mapproto::FrameHeader& header, Rob
             return false;
         if (!std::isfinite(body.x) || !std::isfinite(body.y) ||
             std::fabs(body.x) >= 19.0f || std::fabs(body.y) >= 19.0f) return false;
+        if (!state.command_link_up.load()) return true;
         // The point first, the mode second. Autonomy reads them in that order
         // too, so there is no instant at which it is in Goto with nowhere named.
         state.goal_request.post(WorldPoint{body.x, body.y});
@@ -202,14 +221,19 @@ void runMapLink(const RobotOptions& options, RobotState& state) {
         std::printf("[map] operator connected: %s\n", peer.c_str());
 
         auto next_map = net::Clock::now();
+        mapproto::FrameHeader header{};
+        size_t header_received = 0;
         while (state.running.load()) {
             // Requests first: a button press should not wait behind a map.
-            mapproto::FrameHeader header{};
             const auto received = net::recvExact(client.get(), &header, sizeof(header),
-                                                 net::Clock::now() + kPollTimeout, state.running);
+                                                 net::Clock::now() + kPollTimeout, state.running,
+                                                 header_received);
             if (received == net::IoResult::Closed || received == net::IoResult::Error) break;
             if (received == net::IoResult::Stopped) break;
-            if (received == net::IoResult::Ok && !handleRequest(client, header, state)) break;
+            if (received == net::IoResult::Ok) {
+                if (!handleRequest(client, header, state)) break;
+                header_received = 0;
+            }
 
             if (net::Clock::now() < next_map) continue;
             next_map = net::Clock::now() + kMapPeriod;

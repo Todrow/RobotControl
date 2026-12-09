@@ -1,0 +1,15 @@
+[Unit]
+Description=Build the selected RobotControl Git branch
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=@ROBOT_USER@
+EnvironmentFile=/etc/robotcontrol/robotcontrol.conf
+StateDirectory=robotcontrol
+WorkingDirectory=/var/lib/robotcontrol
+ExecStart=/bin/bash /usr/local/lib/robotcontrol/update.sh
+TimeoutStartSec=10min
+NoNewPrivileges=yes

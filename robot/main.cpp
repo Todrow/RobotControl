@@ -228,6 +228,7 @@ int main(int argc, char* argv[]) {
                     " theta=", map ? map->pose.theta : proto::UNKNOWN_TELEMETRY_VALUE,
                     " match=", map ? map->match_score : 0.0f,
                     " light_raw=", state.light_value.load(), " light_mv=", state.light_millivolts.load(),
+                    " sonar_mm=", state.freshSonarMm().value_or(-1),
                     " light_age_ms=", state.light_stamp_ns.load() == 0 ? -1 :
                         (std::chrono::duration_cast<std::chrono::nanoseconds>(net::Clock::now().time_since_epoch()).count() -
                          state.light_stamp_ns.load()) / 1000000,
@@ -238,6 +239,7 @@ int main(int argc, char* argv[]) {
                 if (completed > recorded_measurement) {
                     logger->info("measurement id=", completed, " light_raw=", state.light_value.load(),
                         " millivolts=", state.light_millivolts.load(),
+                        " sonar_mm=", state.freshSonarMm().value_or(-1),
                         " x=", map ? map->pose.x : proto::UNKNOWN_TELEMETRY_VALUE,
                         " y=", map ? map->pose.y : proto::UNKNOWN_TELEMETRY_VALUE);
                     recorded_measurement = completed;

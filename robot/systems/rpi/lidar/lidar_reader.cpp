@@ -212,7 +212,8 @@ void runSimulated(const RobotOptions& options, RobotState& state) {
         const auto converted = lidar_processing::convert(polar,
             static_cast<float>(options.lidar.sector_range_mm), 0.0f, false, options.lidar.footprint);
         state.obstacles.update(converted.distances, options.lidar.zone,
-            speed * options.lidar.zone.max_speed_mm_s, direction, scan.stamp, &converted.turn_distances);
+            speed * options.lidar.zone.max_speed_mm_s, direction, scan.stamp, &converted.turn_distances,
+            &scan, options.lidar.footprint);
         state.scans.publish(std::move(scan));
         if (options.simulate_light) {
             state.publishLightSample(2048, 1250);
@@ -296,7 +297,8 @@ void runLidarReader(const RobotOptions& options, RobotState& state) {
             converted.scan.stamp = stamp;
             state.obstacles.update(
                 converted.distances,
-                options.lidar.zone, commanded_mm_s, state.drive_direction.load(), stamp, &converted.turn_distances);
+                options.lidar.zone, commanded_mm_s, state.drive_direction.load(), stamp,
+                &converted.turn_distances, &converted.scan, options.lidar.footprint);
             // Second, independent product: the full revolution for SLAM. The
             // verdicts above are unaffected by anything that happens to it.
             state.scans.publish(std::move(converted.scan));

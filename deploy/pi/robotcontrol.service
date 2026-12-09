@@ -1,0 +1,19 @@
+[Unit]
+Description=RobotControl server
+Wants=robotcontrol-update.service
+After=robotcontrol-update.service
+
+[Service]
+Type=exec
+User=@ROBOT_USER@
+EnvironmentFile=/etc/robotcontrol/robotcontrol.conf
+StateDirectory=robotcontrol
+WorkingDirectory=/var/lib/robotcontrol
+ExecStart=/var/lib/robotcontrol/current/robot $ROBOT_ARGS
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=15s
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

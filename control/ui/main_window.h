@@ -43,7 +43,8 @@ private slots:
     void onTelemetry(proto::Telemetry telemetry);
     void onCommandStatus(bool connected);
     void onTelemetryStatus(bool connected);
-    void onExploreClicked();
+    void onInspectionClicked();
+    void onLinkTestClicked();
     void onResetSlamClicked();
     void onMapToggled();
     void onMapFrame(MapFrame frame);
@@ -54,7 +55,7 @@ private slots:
 
 private:
     void buildConnectBar();
-    void updateExploreButton();
+    void updateMissionButtons();
     void buildPowerPanel();
     void layoutOverlays();
     void updateVideoRect();
@@ -83,7 +84,9 @@ private:
     QSpinBox* video_port_ = nullptr;
     QSpinBox* map_port_ = nullptr;
     QPushButton* connect_button_ = nullptr;
-    QPushButton* explore_button_ = nullptr;
+    QPushButton* inspection_button_ = nullptr;
+    QPushButton* link_test_button_ = nullptr;
+    int inspection_cm_ = 50;
     QPushButton* map_button_ = nullptr;
     QPushButton* reset_button_ = nullptr;
     QTimer* tick_timer_ = nullptr;

@@ -68,6 +68,27 @@ class DriveUartTests(unittest.TestCase):
         for direction,speed,line in [(1,.5,b'R:50%|L:50%\n'),(2,.5,b'R:-50%|L:-50%\n'),
                 (3,.5,b'R:50%|L:-50%\n'),(4,.5,b'R:-50%|L:50%\n'),(0,0,STOP)]:
             self.client.sendall(command(direction,speed));self.expect(line)
+    def test_pivot_uses_its_own_clearance(self):
+        self.launch('pivot')
+        self.client.sendall(command(1, .5))
+        end = time.monotonic() + .06
+        while time.monotonic() < end:
+            line = self.line(.01)
+            if line is not None:
+                self.assertEqual(line, STOP)
+        # Full power requires more room. Both turns are possible at 31%.
+        self.client.sendall(command(3, 1))
+        self.expect(b'R:31%|L:-31%\n')
+        self.client.sendall(command(4, 1))
+        self.expect(b'R:-31%|L:31%\n')
+    def test_pivot_stops_near_the_swept_hull(self):
+        self.launch('pivot-close')
+        end = time.monotonic() + .24
+        while time.monotonic() < end:
+            self.client.sendall(command(3, .5))
+            line = self.line(.02)
+            if line is not None:
+                self.assertEqual(line, STOP)
     def test_fragmented_frames_keep_alignment(self):
         self.launch();frame=command(1,.5)
         for part in [frame[:3],frame[3:8],frame[8:]]:
@@ -100,14 +121,33 @@ class DriveUartTests(unittest.TestCase):
     def test_invalid_command_rejected(self):
         self.launch();self.client.sendall(command(255,.5));self.expect(STOP)
         self.client.settimeout(1);self.assertEqual(self.client.recv(1),b'')
-    def test_actual_light_telemetry_reaches_measurement_state(self):
+    def test_sensor_telemetry_reaches_measurement_and_orientation_state(self):
         self.launch();self.client.sendall(command(0,0))
-        os.write(self.master,b'LIGHT:1024|MV:1234\n')
+        os.write(self.master,b'LIGHT:1024|MV:1234\nIMU:100,90000\nIMU:1')
+        time.sleep(.025)
+        os.write(self.master,b'20,90000\n')
         deadline=time.monotonic()+1
         while time.monotonic()<deadline:
-            if b'LIGHT_RECORDED raw=1024 mv=1234' in os.pread(self.log.fileno(),65536,0):return
+            log = os.pread(self.log.fileno(), 65536, 0)
+            if b'LIGHT_RECORDED raw=1024 mv=1234' in log and b'IMU_ROTATION +0.0314' in log:
+                return
             time.sleep(.02)
-        self.fail('UART light sample did not complete the measurement')
+        self.fail('UART light or IMU samples did not reach robot state')
+    def test_imu_and_light_lines_coexist_and_heading_expires(self):
+        self.launch('imu')
+        self.client.sendall(command(0, 0))
+        os.write(self.master, b'LIGHT:1024|MV:1234\nG:-450')
+        time.sleep(.02)
+        os.write(self.master, b'25\n')
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            log = os.pread(self.log.fileno(), 65536, 0)
+            if all(item in log for item in (b'IMU_RECORDED deg=-450.25',
+                    b'LIGHT_RECORDED raw=1024 mv=1234', b'IMU_STALE')):
+                return
+            time.sleep(.02)
+        self.fail('UART must preserve both sensors and expire missing IMU samples')
+
     def test_shutdown_stops_motors(self):
         self.launch();self.client.sendall(command(1,.5));self.expect(b'R:50%|L:50%\n')
         self.process.send_signal(signal.SIGTERM);self.expect(STOP)

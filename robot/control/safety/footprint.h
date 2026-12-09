@@ -5,8 +5,8 @@
 // Measured from the lidar centre by the operator; metres, x forward, y left.
 struct RobotFootprint {
     float front_m = 0.065f;
-    float back_m = 0.130f;
-    float half_width_m = 0.115f;
+    float back_m = 0.135f;
+    float half_width_m = 0.114f;
 
     float radiusM() const noexcept {
         return std::hypot(std::max(front_m, back_m), half_width_m);

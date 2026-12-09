@@ -15,6 +15,7 @@ public:
 
     void start();
     void stop();
+    void setMuted(bool muted) { muted_.store(muted); }
 
 private:
     void loop();
@@ -22,5 +23,6 @@ private:
     TcpConnection& conn_;
     DesiredStateSlot& slot_;
     std::atomic<bool> running_{false};
+    std::atomic<bool> muted_{false};
     std::thread thread_;
 };

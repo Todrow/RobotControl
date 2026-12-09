@@ -44,6 +44,10 @@ struct SlamOptions {
     // burst ended -- this margin is what is left over for a gyro that is
     // missing, stale, or simply wrong about how far the burst went.
     float search_radius_deg = 60.0f;
+    // Optional limit on displacement from the last accepted pose, per scan.
+    // Zero retains the global search window. Webots sets this using its
+    // configured drive speed so repeated corridors cannot cause metre jumps.
+    float max_translation_speed_mps = 0.0f;
 };
 
 // How the robot drives itself, in either autonomous mode. Exploring and going

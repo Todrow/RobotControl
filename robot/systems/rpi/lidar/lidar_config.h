@@ -19,8 +19,8 @@ struct LidarOptions {
     LidarSource source = LidarSource::Device;
     int period_ms = 100;   // How often the module publishes a fresh sample.
     int max_age_ms = 250;  // Older than this and the sample stops being trusted.
-    // When set, the command listener refuses a drive command that would push the
-    // hull into a sector whose verdict is Red; turning checks the full swept circle. Clear it (--obstacle-no-enforce) for report-only.
+    // Apply the obstacle check to commands before they reach the drive.
+    // --obstacle-no-enforce is available for sensor-only runs.
     bool enforce = true;
     // The real device path (readDistances) clamps every sector to this: a reading
     // further out is dropped and a sector with no echo in range reads as exactly

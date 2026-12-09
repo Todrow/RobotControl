@@ -39,6 +39,9 @@ constexpr uint16_t MSG_GOAL = 3;
 // button rather than a restart of the whole robot.
 constexpr uint16_t MSG_RESET = 4;
 constexpr uint16_t MSG_MEASURE = 5; // stationary light measurement at the current sticker
+constexpr uint16_t MSG_INSPECT = 6; // uint16_t travel distance in centimetres
+constexpr int MIN_INSPECTION_CM = 10;
+constexpr int MAX_INSPECTION_CM = 300;
 
 // What the robot is ACTUALLY doing, reported back in every map frame. The
 // operator can cancel autonomy just by touching the stick, and the button on

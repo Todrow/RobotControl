@@ -1,33 +1,9 @@
 #pragma once
 // SLAM: where am I, and what does the room look like.
 //
-// Scan matching, seeded by a gyro when one is on the line. This robot has no
-// encoders, so translation still comes entirely from sliding and rotating each
-// revolution over the map already built until it fits best -- that offset *is*
-// the movement since the last scan. What the ESP32's MPU6050 adds (see
-// systems/esp32/motor_driver.ino and systems/rpi/drive/drive_controller.cpp) is
-// a starting guess for the ROTATION half of that search: the heading it
-// reports between two revolutions moves the search window's centre instead of
-// leaving it at zero rotation. It never narrows the window and never feeds
-// translation -- a missing or stale gyro reading falls back to exactly the old
-// zero-rotation guess, so the search radius still has to cover the case where
-// the gyro is wrong or absent. See SlamOptions::search_radius_deg.
-//
-// Then the scan is burned into the map from the pose that won, and the next
-// revolution matches against the improved map.
-//
-// What this deliberately is not: there is no pose graph and no loop closure.
-// Drift accumulates and never gets corrected -- drive a long loop and the far
-// end will not line up with the near end. That is the honest limit of one file
-// of scan matching (now with a gyro-seeded guess, not a fused estimate), and it
-// is fine for exploring a room. Fixing it is a different class of problem
-// (graph optimisation), not a tweak to this one.
-//
-// Where it still fails, concretely: a long blank corridor. Sliding a scan along
-// a featureless wall costs nothing in match score, so the robot cannot tell how
-// far it has travelled and the map compresses -- the gyro has nothing to say
-// about that, it only ever reports rotation. Corners, doorways and furniture
-// are what make matching work.
+// Local scan-to-map SLAM. An optional yaw delta from raw IMU or a fused ESP32
+// heading helps rank rotations. Translation still comes from lidar.
+// The map has no pose graph or loop closure.
 
 #include <cstdint>
 #include <optional>
@@ -42,20 +18,11 @@ class Slam {
 public:
     explicit Slam(const SlamOptions& options) : options_(options) {}
 
-    // Feeds one revolution. `yaw_heading_deg`, when present, is the ESP32
-    // gyro's accumulated heading (RobotState::ImuState) at roughly this scan's
-    // time -- degrees, unbounded, not tied to any particular zero. Only its
-    // change since the last ACCEPTED scan is used, to move the rotation
-    // search's centre; absent (no IMU, or a stale reading) falls back to the
-    // previous behaviour of seeding rotation at zero change.
-    //
-    // Returns false when the scan was rejected: too few points, or it did not
-    // match the map well enough to be trusted. A rejected scan changes nothing
-    // -- neither pose nor map nor the heading baseline -- because writing a
-    // badly located scan into the grid corrupts the map permanently, and a
-    // corrupt map makes every later match worse.
-    bool update(const LaserScan& scan, std::optional<float> yaw_heading_deg = std::nullopt,
+    // A rejected scan leaves the pose, map and last accepted heading intact.
+    bool update(const LaserScan& scan, std::optional<imu::Heading> heading = std::nullopt,
                 bool stationary = false);
+    bool updateWithImu(const LaserScan& raw, const std::vector<imu::Heading>& history,
+                       bool stationary);
 
     // Throw the map away and start again, with the robot back at the origin.
     //
@@ -76,7 +43,8 @@ private:
     // in x and y, `radius_theta` steps of `step_rad` in heading. `coarse` picks
     // the low-resolution field for the wide first pass.
     Pose2D searchAround(const LaserScan& scan, const Pose2D& seed, float step_m, float step_rad,
-                        int radius_xy, int radius_theta, bool coarse, float& best_score) const;
+                        int radius_xy, int radius_theta, bool coarse, float& best_score,
+                        std::optional<float> heading_prior, float translation_limit) const;
 
     // Mean likelihood under the scan points, 0..1, measured only where the map
     // knows something. Returns 0 when too little of the scan overlaps the known
@@ -98,13 +66,8 @@ private:
     Pose2D pose_;
     OccupancyGrid grid_;
 
-    // Gyro heading as of the last ACCEPTED scan, and whether we have one at
-    // all yet. The baseline only ever moves in update()'s accepted branch, in
-    // lockstep with pose_ -- a rejected scan must not lose the rotation that
-    // happened during it, so the next accepted match still sees the full
-    // change since the last trusted fix.
-    bool have_heading_ = false;
-    float last_heading_deg_ = 0.0f;
+    std::optional<imu::Heading> last_heading_;
+    std::chrono::steady_clock::time_point last_scan_stamp_;
 
     // Likelihood field, 0..255 per cell, rebuilt from the grid after every
     // accepted scan. Scoring against raw log-odds does not work: a wall cell

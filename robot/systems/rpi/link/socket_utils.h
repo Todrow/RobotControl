@@ -213,9 +213,8 @@ inline IoResult acceptClient(SocketHandle server, Socket& client, std::string& p
 }
 
 inline IoResult recvExact(SocketHandle socket, void* data, size_t size, Deadline deadline,
-                          const std::atomic<bool>& running) {
+                          const std::atomic<bool>& running, size_t& received) {
     auto* bytes = static_cast<char*>(data);
-    size_t received = 0;
     while (received < size) {
         const IoResult ready = waitReady(socket, false, deadline, running);
         if (ready != IoResult::Ok) return ready;
@@ -230,6 +229,12 @@ inline IoResult recvExact(SocketHandle socket, void* data, size_t size, Deadline
         received += static_cast<size_t>(count);
     }
     return IoResult::Ok;
+}
+
+inline IoResult recvExact(SocketHandle socket, void* data, size_t size, Deadline deadline,
+                          const std::atomic<bool>& running) {
+    size_t received = 0;
+    return recvExact(socket, data, size, deadline, running, received);
 }
 
 inline IoResult sendExact(SocketHandle socket, const void* data, size_t size, Deadline deadline,
