@@ -42,13 +42,13 @@ inline constexpr float pivot_step_rad = 0.035f;             // Шаг прове
 inline constexpr float closing_smoothing = 0.4f;            // Вес свежей скорости сближения.
 inline constexpr float min_closing_interval_s = 0.005f;     // Минимальный интервал для оценки сближения.
 inline constexpr float max_closing_interval_s = 1.5f;       // Максимальный интервал для оценки сближения.
-inline constexpr int sonar_stop_mm = 100;                   // Порог остановки по сонару.
+inline constexpr int sonar_stop_mm = 10;                   // Порог остановки по сонару.
 inline constexpr int sonar_max_age_ms = 250;                // Допустимый возраст показания сонара.
 }
 
 namespace map {
 inline constexpr int cells = 400;                           // Число клеток по стороне карты.
-inline constexpr float resolution_m = 0.10f;                // Размер одной клетки.
+inline constexpr float resolution_m = 0.05f;                // Размер одной клетки.
 inline constexpr int occupied_at = 12;                      // Оценка, с которой клетка занята.
 inline constexpr int free_at = -12;                         // Оценка, с которой клетка свободна.
 inline constexpr int hit_delta = 12;                        // Прибавка за попадание луча.
