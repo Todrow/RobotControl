@@ -26,8 +26,8 @@ inline constexpr float simulated_track_m = 0.20f;           // Колея в с�
 
 namespace safety {
 inline constexpr bool enforce_lidar = true;                 // Блокировать движение по лидару.
-inline constexpr int stop_clearance_mm = 100;               // Нижняя граница зазора от корпуса.
-inline constexpr float red_base_mm = 100.0f;                // Базовый красный порог от корпуса.
+inline constexpr int stop_clearance_mm = 10;               // Нижняя граница зазора от корпуса.
+inline constexpr float red_base_mm = 10.0f;                // Базовый красный порог от корпуса.
 inline constexpr float red_max_mm = 700.0f;                 // Потолок красного порога.
 inline constexpr float yellow_margin_mm = 80.0f;            // Ширина жёлтой зоны.
 inline constexpr float fixed_red_mm = 250.0f;               // Красный порог статической проверки.
@@ -94,7 +94,7 @@ inline constexpr int tracking_max_age_ms = 500;             // Допустим�
 namespace planner {
 inline constexpr float robot_radius_m = 0.174f;             // Начальный радиус корпуса до разбора флагов.
 inline constexpr float obstacle_margin_m = 0.10f;           // Минимальный запас при планировании.
-inline constexpr int inflation_extra_cells = 1;             // Добавка к красному порогу на дискретизацию.
+inline constexpr int inflation_extra_cells = 0;             // Добавка к красному порогу на дискретизацию.
 inline constexpr float unknown_extra = 1.0f;                // Наценка за движение по неизвестным клеткам.
 inline constexpr int goal_search_cells = 12;                // Радиус поиска свободной клетки у цели.
 inline constexpr float goal_tolerance_m = 0.25f;            // Допуск прибытия к цели.
