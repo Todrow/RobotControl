@@ -32,8 +32,21 @@ int main(int argc, char** argv) {
     auto moving_since = std::chrono::steady_clock::time_point{};
     const std::string scenario = argc == 4 ? argv[3] : "clear";
     bool light_reported = false;
+    bool imu_reported = false, imu_stale_reported = false;
+    float last_imu = 0;
     while (state.running.load() && !stopping) {
         const auto now = std::chrono::steady_clock::now();
+        if (scenario == "imu") {
+            const auto heading = state.imu.yawHeadingDeg(std::chrono::milliseconds(500));
+            if (heading && (!imu_reported || *heading != last_imu)) {
+                std::printf("IMU_RECORDED deg=%.2f\n", *heading);
+                last_imu = *heading;
+                imu_reported = true;
+            } else if (!heading && imu_reported && !imu_stale_reported) {
+                std::printf("IMU_STALE\n");
+                imu_stale_reported = true;
+            }
+        }
         if (!light_reported && state.measurement_completed.load() == 1) {
             std::printf("LIGHT_RECORDED raw=%.0f mv=%d\n", state.light_value.load(), state.light_millivolts.load());
             light_reported = true;

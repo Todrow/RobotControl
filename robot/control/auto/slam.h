@@ -4,8 +4,8 @@
 // Scan matching, seeded by a gyro when one is on the line. This robot has no
 // encoders, so translation still comes entirely from sliding and rotating each
 // revolution over the map already built until it fits best -- that offset *is*
-// the movement since the last scan. What the ESP32's MPU6050 adds (see
-// systems/esp32/motor_driver.ino and systems/rpi/drive/drive_controller.cpp) is
+// the movement since the last scan. What the ESP32's MPU/compass heading adds (see
+// systems/esp32/motor_driver/imu_compass.h and systems/rpi/drive/drive_controller.cpp) is
 // a starting guess for the ROTATION half of that search: the heading it
 // reports between two revolutions moves the search window's centre instead of
 // leaving it at zero rotation. It never narrows the window and never feeds

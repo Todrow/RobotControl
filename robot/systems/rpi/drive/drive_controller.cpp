@@ -21,17 +21,12 @@
 namespace {
 
 #if defined(__linux__)
-// The MPU6050's mounting orientation on the hull decides whether its raw
-// Z-axis sign lines up with SLAM's counter-clockwise-positive theta (see
-// control/auto/map_types.h). Flip this the same way YAW_SIGN in
-// motor_driver.ino gets flipped -- on the bench, by driving a known turn and
-// checking the reported heading moves the right way.
+// Firmware maps MPU and compass axes into the robot's CCW-positive frame.
+// Keep this +1; configure mounting in imu_compass.h, not twice on both ends.
 constexpr float kImuYawSign = 1.0f;
 
-// Pulls "G:<centidegrees>" out of a telemetry line shaped like
-// "S:<0|1>|N:<counter>|G:<centidegrees>" (systems/esp32/uart_protocol.h).
-// False if the field is missing or malformed; the rest of the line (sound
-// telemetry) is not this driver's concern yet.
+// Accepts standalone G:<centidegrees> and the legacy S:...|N:...|G:... line.
+// LIGHT is a separate line; missing MPU produces no G, allowing freshness expiry.
 bool parseYawField(const char* line, float& yaw_heading_deg) noexcept {
     const char* marker = std::strstr(line, "G:");
     if (marker == nullptr) return false;

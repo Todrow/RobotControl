@@ -3,12 +3,14 @@
 /* ESP32-C3: two bidirectional ESCs and Amperka Troyka light sensor on GPIO0.
  * UART1 RX20/TX21, 115200 8N1; commands R:<-100..100>%|L:<-100..100>% + LF.
  * LIGHT:<raw 0..4095>|MV:<millivolts> is sent every 100 ms.
- * No IMU or wheel encoders are fitted. No fabricated heading is transmitted.
+ * MPU6500 + QMC5883P through MPU bypass: G:<centidegrees>, a separate line.
+ * Missing/stale IMU emits no G. No wheel encoders are fitted.
  * Light sensor documentation: https://wiki.amperka.ru/продукты:troyka-light-sensor
  * ADC API: https://docs.espressif.com/projects/arduino-esp32/en/latest/api/adc.html
  */
 #include <Arduino.h>
 #include <esp_arduino_version.h>
+#include "imu_compass.h"
 const int UART_RX_PIN = 20;
 const int UART_TX_PIN = 21;
 const uint32_t UART_BAUD = 115200;
@@ -62,6 +64,12 @@ size_t rxLength = 0;
 bool commandActive = false, discardLine = false;
 constexpr int PWM_BITS = 14;
 constexpr int RIGHT_CHANNEL = 0, LEFT_CHANNEL = 1;
+robot_imu::ImuCompass imu;
+robot_imu::YawControl yawControl;
+// Motor-channel correction sign; independent of the sensor axis mapping.
+constexpr int YAW_SIGN = 1;
+bool calibrationLock = false, diagnostics = false;
+uint32_t lastDiagnosticMs = 0;
 
 int pulseFor(int percent, int direction, int trim, int gain, int correctionUs) {
   if (percent == 0) return PWM_NEUTRAL;
@@ -83,10 +91,16 @@ void writePulse(int channel, int micros) {
 #endif
 }
 void applyPulses() {
-  writePulse(RIGHT_CHANNEL, pulseFor(lastRightPercent, RIGHT_DIRECTION, RIGHT_TRIM_US, RIGHT_GAIN_PERMILLE, 0));
-  writePulse(LEFT_CHANNEL, pulseFor(lastLeftPercent, LEFT_DIRECTION, LEFT_TRIM_US, LEFT_GAIN_PERMILLE, 0));
+  const int s = lastRightPercent >= 0 ? 1 : -1;
+  const int half = yawControl.correction / 2 * s * YAW_SIGN;
+  writePulse(RIGHT_CHANNEL, pulseFor(lastRightPercent, RIGHT_DIRECTION, RIGHT_TRIM_US, RIGHT_GAIN_PERMILLE, -half));
+  writePulse(LEFT_CHANNEL, pulseFor(lastLeftPercent, LEFT_DIRECTION, LEFT_TRIM_US, LEFT_GAIN_PERMILLE, half));
 }
-void stopMotors() { lastRightPercent = lastLeftPercent = 0; applyPulses(); }
+void stopMotors() {
+  lastRightPercent = lastLeftPercent = 0;
+  yawControl.command(0, 0);
+  applyPulses();
+}
 bool parsePercent(const char *&cursor, int &percent) {
   int sign = 1;
   if (*cursor == '-' || *cursor == '+') {
@@ -124,11 +138,12 @@ void receiveByte(char ch) {
       int right = 0;
       int left = 0;
       // Оба двигателя меняются только после проверки всей строки.
-      if (parseCommand(rxLine, right, left)) {
+      if (!calibrationLock && parseCommand(rxLine, right, left)) {
         lastRightPercent = SWAP_RIGHT_LEFT ? left : right;
         lastLeftPercent = SWAP_RIGHT_LEFT ? right : left;
         lastCommandMs = millis();
         commandActive = true;
+        yawControl.command(lastRightPercent, lastLeftPercent);
         applyPulses();
       }
     }
@@ -149,6 +164,7 @@ void receiveByte(char ch) {
 
 
 void setup() {
+  Serial.begin(115200);
 #if ESP_ARDUINO_VERSION_MAJOR >= 3
   const bool rightOk = ledcAttachChannel(ESC_RIGHT_PIN, 50, PWM_BITS, RIGHT_CHANNEL);
   const bool leftOk = ledcAttachChannel(ESC_LEFT_PIN, 50, PWM_BITS, LEFT_CHANNEL);
@@ -164,12 +180,30 @@ void setup() {
   analogReadResolution(12);
   analogSetPinAttenuation(LIGHT_PIN, ADC_11db);
   delay(3000); // ESC arming in neutral; commands are not buffered during arming.
+  imu.begin(); // stationary calibration, motors still neutral, UART not yet open
   Serial1.begin(UART_BAUD, SERIAL_8N1, UART_RX_PIN, UART_TX_PIN);
+}
+void checkCommandTimeout() {
+  if (commandActive && static_cast<uint32_t>(millis()-lastCommandMs) >= COMMAND_TIMEOUT_MS) {
+    stopMotors(); commandActive = false;
+  }
 }
 void loop() {
   const uint32_t now = millis();
-  if (commandActive && static_cast<uint32_t>(now-lastCommandMs) >= COMMAND_TIMEOUT_MS) {
-    stopMotors(); commandActive = false;
+  checkCommandTimeout();
+  for (int i = 0; i < 16 && Serial.available() > 0; ++i) {
+    const int ch = Serial.read();
+    if (ch == 'c') {
+      stopMotors(); commandActive = false; calibrationLock = true;
+      rxLength = 0; discardLine = true;
+      imu.startCalibration();
+      Serial.println("Motors locked until USB 'a' AFTER calibration");
+    } else if (ch == 'a' && calibrationLock && !imu.calibrating()) {
+      // Discard the partial command that may have arrived during calibration.
+      rxLength = 0; discardLine = true;
+      calibrationLock = false;
+      Serial.println("Motor lock released; waiting for fresh UART command");
+    } else if (ch == 'm') diagnostics = !diagnostics;
   }
   if (rxLength && static_cast<uint32_t>(now-lastByteMs) >= COMMAND_TIMEOUT_MS) {
     rxLength = 0; discardLine = true;
@@ -177,6 +211,15 @@ void loop() {
   for (size_t i = 0; i < 64 && Serial1.available() > 0; ++i) {
     const int ch = Serial1.read();
     if (ch >= 0) receiveByte(static_cast<char>(ch));
+  }
+  const bool sampled = imu.update();
+  checkCommandTimeout(); // I2C failure must not extend an expired motor command
+  if (!imu.fresh() || !commandActive || calibrationLock) {
+    yawControl.reset();
+    if (commandActive) applyPulses();
+  } else if (sampled) {
+    yawControl.update(imu.filter.rate, imu.dt);
+    applyPulses();
   }
   if (static_cast<uint32_t>(now-lastReportMs) >= 100) {
     lastReportMs = now;
@@ -187,6 +230,16 @@ void loop() {
         static_cast<unsigned long>(raw/8), static_cast<unsigned long>(mv/8));
     if (n > 0 && n < static_cast<int>(sizeof line) && Serial1.availableForWrite() >= n)
       Serial1.write(reinterpret_cast<const uint8_t*>(line), static_cast<size_t>(n));
+    // Keep LIGHT intact: the Pi light parser requires a complete standalone line.
+    if (imu.fresh() && !calibrationLock) {
+      const int g = snprintf(line, sizeof(line), "G:%.0f\n", static_cast<double>(imu.filter.heading)*100);
+      if (g > 0 && g < static_cast<int>(sizeof(line)) && Serial1.availableForWrite() >= g)
+        Serial1.write(reinterpret_cast<const uint8_t*>(line), g);
+    }
+  }
+  if (diagnostics && static_cast<uint32_t>(now-lastDiagnosticMs) >= 200) {
+    lastDiagnosticMs = now;
+    imu.printDiagnostics();
   }
   delay(1);
 }

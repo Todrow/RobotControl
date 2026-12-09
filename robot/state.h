@@ -204,7 +204,7 @@ private:
     LaserScan scan_;
 };
 
-// Latest yaw heading off the ESP32's gyro, single most-recent sample. The
+// Latest fused MPU/compass yaw heading off the ESP32, single most-recent sample. The
 // control loop parses it from the same UART line that carries drive commands
 // (DriveController::takeYawHeadingDeg) and drops it here; the SLAM thread
 // reads it once per revolution to seed the rotation search -- see
