@@ -37,6 +37,7 @@ if(BUILD_CONTROL)
         control/state/desired_state_slot.cpp
         control/input/input_controller.cpp
         control/video/video_receiver.cpp
+        control/vision/tape_detector.cpp
         control/ui/main_window.cpp
         control/ui/hud_overlay.cpp
         control/ui/yaw_indicator.cpp

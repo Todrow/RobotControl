@@ -93,6 +93,7 @@ private:
     int inspection_cm_ = 50;
     QPushButton* map_button_ = nullptr;
     QPushButton* reset_button_ = nullptr;
+    QPushButton* tape_button_ = nullptr;
     QTimer* tick_timer_ = nullptr;
     QTcpSocket* code_socket_ = nullptr;
     QTimer* code_timeout_ = nullptr;

@@ -2,6 +2,8 @@
 
 #include <QDebug>
 #include <QTimer>
+#include <algorithm>
+#include <gst/video/video.h>
 #include <gst/video/videooverlay.h>
 
 namespace {
@@ -62,24 +64,43 @@ bool VideoReceiver::start(quint16 port, WId window) {
     stop();
     window_ = (guintptr)window;  // WId is an integer on some Qt builds, HWND on others
 
-    const QString desc =
+    // The tape marker needs plain BGRx frames in system memory; the second
+    // videoconvert hands the sink whatever format it prefers, as before.
+    const QString source =
         QStringLiteral(
             "udpsrc port=%1 caps=\"application/x-rtp,media=(string)video,"
             "clock-rate=(int)90000,encoding-name=(string)H264,payload=(int)96\" ! "
-            "rtpjitterbuffer latency=100 ! rtph264depay ! h264parse ! decodebin ! "
-            "videoconvert ! %2 name=vsink sync=false")
-            .arg(port)
-            .arg(QString::fromLatin1(pickSink()));
+            "rtpjitterbuffer latency=100 ! rtph264depay ! h264parse ! decodebin ! ")
+            .arg(port);
+    const QString sink = QStringLiteral("%1 name=vsink sync=false").arg(QString::fromLatin1(pickSink()));
+    const QString with_vision = source +
+        QStringLiteral("videoconvert ! video/x-raw,format=BGRx ! identity name=vision ! videoconvert ! ") + sink;
+    const QString plain = source + QStringLiteral("videoconvert ! ") + sink;
 
     GError* err = nullptr;
-    pipeline_ = gst_parse_launch(desc.toUtf8().constData(), &err);
+    pipeline_ = gst_parse_launch(with_vision.toUtf8().constData(), &err);
+    if (!pipeline_ || err) {
+        // Never lose the picture over the marker: fall back to the old pipeline.
+        qWarning() << "video: tape marker unavailable:" << (err ? err->message : "unknown");
+        if (err) g_error_free(err);
+        err = nullptr;
+        if (pipeline_) gst_object_unref(pipeline_);
+        pipeline_ = gst_parse_launch(plain.toUtf8().constData(), &err);
+    }
     if (!pipeline_ || err) {
         qWarning() << "video: pipeline error:" << (err ? err->message : "unknown");
         if (err) g_error_free(err);
         stop();
         return false;
     }
-    if (err) g_error_free(err);
+
+    if (GstElement* vision = gst_bin_get_by_name(GST_BIN(pipeline_), "vision")) {
+        if (GstPad* pad = gst_element_get_static_pad(vision, "src")) {
+            gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_BUFFER, &VideoReceiver::markTape, this, nullptr);
+            gst_object_unref(pad);
+        }
+        gst_object_unref(vision);
+    }
 
     sink_ = gst_bin_get_by_name(GST_BIN(pipeline_), "vsink");
     if (sink_) {
@@ -104,6 +125,38 @@ bool VideoReceiver::start(quint16 port, WId window) {
     }
     bus_timer_->start(250);
     return true;
+}
+
+GstPadProbeReturn VideoReceiver::markTape(GstPad* pad, GstPadProbeInfo* info, gpointer user_data) {
+    auto* self = static_cast<VideoReceiver*>(user_data);
+    if (!self->detect_tape_.load()) return GST_PAD_PROBE_OK;
+
+    GstCaps* caps = gst_pad_get_current_caps(pad);
+    if (!caps) return GST_PAD_PROBE_OK;
+    GstVideoInfo video_info;
+    const bool known = gst_video_info_from_caps(&video_info, caps);
+    gst_caps_unref(caps);
+    if (!known || GST_VIDEO_INFO_FORMAT(&video_info) != GST_VIDEO_FORMAT_BGRx) return GST_PAD_PROBE_OK;
+
+    // Draw into our own copy if anyone else still holds this buffer.
+    GstBuffer* buffer = gst_buffer_make_writable(GST_PAD_PROBE_INFO_BUFFER(info));
+    GST_PAD_PROBE_INFO_DATA(info) = buffer;
+
+    GstVideoFrame frame;
+    if (!gst_video_frame_map(&frame, &video_info, buffer, GST_MAP_READWRITE)) return GST_PAD_PROBE_OK;
+    auto* data = static_cast<uint8_t*>(GST_VIDEO_FRAME_PLANE_DATA(&frame, 0));
+    const int width = GST_VIDEO_FRAME_WIDTH(&frame);
+    const int height = GST_VIDEO_FRAME_HEIGHT(&frame);
+    const int stride = GST_VIDEO_FRAME_PLANE_STRIDE(&frame, 0);
+    const int thickness = std::max(2, width / 320);  // ~4 px at 1280, 2 px at 640
+    // White tape -> yellow frame; yellow squares -> magenta frame (yellow on
+    // yellow would be invisible).
+    for (const vision::Box& box : self->detector_.detectBgrx(data, width, height, stride))
+        vision::drawYellowBox(data, width, height, stride, box, thickness);
+    for (const vision::Box& box : self->detector_.yellowBoxes())
+        vision::drawMagentaBox(data, width, height, stride, box, thickness);
+    gst_video_frame_unmap(&frame);
+    return GST_PAD_PROBE_OK;
 }
 
 void VideoReceiver::setRenderRect(int width, int height) {
