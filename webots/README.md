@@ -1,5 +1,16 @@
 # RobotControl в Webots
 
+| Папка | Содержимое |
+|---|---|
+| [worlds](worlds/README.md) | Мир лабиринта и сценарии запуска |
+| [protos](protos/README.md) | Модели корпуса, стен и табличек |
+| [textures](textures/README.md) | Изображения для табличек |
+| [controllers](controllers/README.md) | Контроллер симуляции и проверка поведения |
+
+Генератор [make_maze.py](make_maze.py) обновляет мир и таблички.
+Сборку контроллера выполняет [build_webots.ps1](build_webots.ps1), а
+[run_webots.ps1](run_webots.ps1) запускает Webots.
+
 Откройте `worlds/robot_maze.wbt` в Webots R2025a или запустите
 `run_webots.bat` из корня RobotControl. При первом запуске батник соберёт
 контроллер через MSYS2 UCRT64. Для пересборки используйте
