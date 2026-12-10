@@ -68,13 +68,17 @@ float CostGrid::inflationM(float clearance_m) noexcept {
 void CostGrid::build(const OccupancyGrid& grid, float clearance_m) {
     const int cells = side();
     blocked_.assign(static_cast<size_t>(count()), 0);
+    wall_distance_sq_.assign(static_cast<size_t>(count()), std::numeric_limits<int>::max());
     unknown_.assign(static_cast<size_t>(count()), 0);
 
     for (int cy = 0; cy < cells; ++cy) {
         for (int cx = 0; cx < cells; ++cx) {
             const size_t at = static_cast<size_t>(node(cx, cy));
             switch (grid.cell(cx, cy)) {
-                case Cell::Occupied: blocked_[at] = 1; break;
+                case Cell::Occupied:
+                    blocked_[at] = 1;
+                    wall_distance_sq_[at] = 0;
+                    break;
                 case Cell::Unknown: unknown_[at] = 1; break;
                 case Cell::Free: break;
             }
@@ -92,11 +96,17 @@ void CostGrid::build(const OccupancyGrid& grid, float clearance_m) {
             if (!walls[static_cast<size_t>(node(cx, cy))]) continue;
             for (int oy = -margin; oy <= margin; ++oy) {
                 for (int ox = -margin; ox <= margin; ++ox) {
-                    if (ox * ox + oy * oy > margin * margin) continue;
+                    // Measure between cell edges so even the near corner of an
+                    // open cell has the requested clearance.
+                    const int dx = std::max(0, std::abs(ox) - 1);
+                    const int dy = std::max(0, std::abs(oy) - 1);
+                    if (dx * dx + dy * dy >= margin * margin) continue;
                     const int nx = cx + ox;
                     const int ny = cy + oy;
                     if (!OccupancyGrid::inside(nx, ny)) continue;
-                    blocked_[static_cast<size_t>(node(nx, ny))] = 1;
+                    const int next = node(nx, ny);
+                    blocked_[next] = 1;
+                    wall_distance_sq_[next] = std::min(wall_distance_sq_[next], ox * ox + oy * oy);
                 }
             }
         }
@@ -109,7 +119,7 @@ void sweep(const CostGrid& grid, int start, float unknown_extra, float max_trave
     out.cost.assign(static_cast<size_t>(CostGrid::count()), kUnreachable);
     out.parent.assign(static_cast<size_t>(CostGrid::count()), -1);
     out.start = start;
-    if (start < 0 || start >= CostGrid::count()) return;
+    if (start < 0 || start >= CostGrid::count() || grid.occupied(start)) return;
 
     // The robot sits where it sits. If inflation erased its own cell -- which it
     // does every time the robot hugs a wall -- refusing to start would strand it,
@@ -135,28 +145,7 @@ void sweep(const CostGrid& grid, int start, float unknown_extra, float max_trave
             const int ny = cy + step.dy;
             if (nx < 0 || nx >= cells || ny < 0 || ny >= cells) continue;
             const int next = CostGrid::node(nx, ny);
-            // Leaving inflated ground is allowed; entering it is not.
-            //
-            // Seeding the start above is only half of what a robot standing
-            // inside the inflation needs, and that happens constantly: a wall
-            // comes within the clearance, or someone steps a box in front of the
-            // robot while it drives, and inflation erases its cell. It erases
-            // every neighbour too -- with 20 cm of clearance and a wall 8 cm
-            // away, the cell behind the robot is still only 18 cm out. A sweep
-            // that refuses all blocked cells then expands nowhere at all: the
-            // heap empties after one pop, the whole grid stays unreachable, and
-            // the robot reports that it cannot go anywhere while sitting in open
-            // floor with a route in every direction.
-            //
-            // Permitting a blocked cell only when the current one is blocked too
-            // lets the search walk out of the band and never back into it. The
-            // way out is simply the shortest path, which is straight away from
-            // the wall, so the route the follower drives begins by backing off
-            // and then goes around. On free ground the rule is exactly the old
-            // one, cell for cell.
-            if (settled[static_cast<size_t>(next)] ||
-                (grid.blocked(next) && !grid.blocked(current)))
-                continue;
+            if (settled[static_cast<size_t>(next)] || !grid.canEnter(current, next)) continue;
             if (cornerCut(grid, cx, cy, step)) continue;
 
             const float candidate = entry.first + stepCost(grid, next, step, unknown_extra);
@@ -179,6 +168,7 @@ bool findPath(const CostGrid& grid, int start, int goal, float unknown_extra,
     const int cells = CostGrid::side();
     if (start < 0 || goal < 0 || start >= CostGrid::count() || goal >= CostGrid::count())
         return false;
+    if (grid.occupied(start)) return false;
     if (start == goal) {
         cells_out.push_back(start);
         return true;
@@ -216,12 +206,7 @@ bool findPath(const CostGrid& grid, int start, int goal, float unknown_extra,
             const int ny = cy + step.dy;
             if (nx < 0 || nx >= cells || ny < 0 || ny >= cells) continue;
             const int next = CostGrid::node(nx, ny);
-            // Same escape rule as sweep(); see the long note there. A tap on the
-            // map is no less likely to arrive while the robot is pinned against
-            // something than a frontier is.
-            if (settled[static_cast<size_t>(next)] ||
-                (grid.blocked(next) && !grid.blocked(current)))
-                continue;
+            if (settled[static_cast<size_t>(next)] || !grid.canEnter(current, next)) continue;
             if (cornerCut(grid, cx, cy, step)) continue;
 
             const float candidate = here + stepCost(grid, next, step, unknown_extra);
@@ -288,6 +273,34 @@ int nearestOpen(const CostGrid& grid, int node, int max_radius_cells,
         if (best >= 0) return best;
     }
     return -1;
+}
+
+// Walk the cells intersected by the actual steering segment. At a grid
+// vertex both side cells must be clear, just as for a diagonal search step.
+bool CostGrid::clearSegment(const WorldPoint& from, const WorldPoint& to) const noexcept {
+    int x, y, end_x, end_y;
+    if (!OccupancyGrid::toCell(from.x, from.y, x, y) ||
+        !OccupancyGrid::toCell(to.x, to.y, end_x, end_y) || occupied(node(x, y))) return false;
+    const int sx = end_x > x ? 1 : -1;
+    const int sy = end_y > y ? 1 : -1;
+    const double dx = std::abs(to.x - from.x);
+    const double dy = std::abs(to.y - from.y);
+    while (x != end_x || y != end_y) {
+        const double edge_x = (x - OccupancyGrid::centre() + 0.5 * sx) * OccupancyGrid::kResolution;
+        const double edge_y = (y - OccupancyGrid::centre() + 0.5 * sy) * OccupancyGrid::kResolution;
+        // Compare crossing times without dividing by a zero direction.
+        const double tx = std::abs(edge_x - from.x) * dy;
+        const double ty = std::abs(edge_y - from.y) * dx;
+        const bool move_x = x != end_x && (y == end_y || tx <= ty + 1e-8);
+        const bool move_y = y != end_y && (x == end_x || ty <= tx + 1e-8);
+        if (move_x && move_y && (blocked(node(x + sx, y)) || blocked(node(x, y + sy))))
+            return false;
+        const int previous = node(x, y);
+        if (move_x) x += sx;
+        if (move_y) y += sy;
+        if (!canEnter(previous, node(x, y))) return false;
+    }
+    return true;
 }
 
 bool pathBlocked(const CostGrid& grid, const std::vector<WorldPoint>& path) {

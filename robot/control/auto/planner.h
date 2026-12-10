@@ -50,16 +50,17 @@ public:
     // there is no "did we remember to check clearance" question at a later step.
     void build(const OccupancyGrid& grid, float clearance_m);
 
-    // Inflation happens in whole cells, so the clearance actually enforced is the
-    // asked-for one rounded to the grid -- up to half a cell either way, which at
-    // 10 cm cells is 5 cm of silent difference. Anything that has to reason about
-    // how close to a wall the planner really lets the robot get must ask this
-    // rather than use the raw clearance, or it will be wrong by up to half a cell
-    // in the dangerous direction.
+    // Round the requested clearance up to whole grid cells.
     static int inflationCells(float clearance_m) noexcept;
     static float inflationM(float clearance_m) noexcept;
 
     bool blocked(int node) const noexcept { return blocked_[static_cast<size_t>(node)] != 0; }
+    bool occupied(int node) const noexcept { return wall_distance_sq_[node] == 0; }
+    bool canEnter(int from, int to) const noexcept {
+        return !occupied(from) && (!blocked(to) ||
+               (blocked(from) && wall_distance_sq_[to] > wall_distance_sq_[from]));
+    }
+    bool clearSegment(const WorldPoint& from, const WorldPoint& to) const noexcept;
     bool unknown(int node) const noexcept { return unknown_[static_cast<size_t>(node)] != 0; }
 
     // The `allowed` argument of nearestOpen() is a mask over these indices.
@@ -77,6 +78,7 @@ public:
     }
 
 private:
+    std::vector<int> wall_distance_sq_;  // nearest wall centre within the inflation band
     std::vector<uint8_t> blocked_;
     std::vector<uint8_t> unknown_;
 };

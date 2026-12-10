@@ -1,4 +1,5 @@
 #include "control/auto/path_follower.h"
+#include "control/auto/planner.h"
 #include "tuning.h"
 
 #include <cmath>
@@ -37,7 +38,8 @@ void PathFollower::clear() {
     arrived_ = false;
 }
 
-proto::DriveCommand PathFollower::step(const Pose2D& pose, const AutonomyOptions& options) {
+proto::DriveCommand PathFollower::step(const Pose2D& pose, const AutonomyOptions& options,
+                                      const planner::CostGrid& grid) {
     if (path_.empty()) return stop();
 
     // Arrival is checked against the goal first, before the route is consulted.
@@ -46,20 +48,19 @@ proto::DriveCommand PathFollower::step(const Pose2D& pose, const AutonomyOptions
     // tolerance a side effect of a steering constant, invisible to anyone
     // reading options.h and impossible to set for one mode without moving the
     // other.
-    if (distanceTo(pose, goal_) <= options.goal_tolerance_m) {
+    const WorldPoint position{pose.x, pose.y};
+    if (distanceTo(pose, goal_) <= options.goal_tolerance_m && grid.clearSegment(position, goal_)) {
         arrived_ = true;
         return stop();
     }
 
-    // Drop waypoints already behind us, then aim at the first one far enough
-    // ahead to steer by.
-    while (next_ < path_.size() && distanceTo(pose, path_[next_]) < kLookaheadM) ++next_;
-    if (next_ >= path_.size()) {
-        // The route ran out without the goal being reached: the plan stopped
-        // short, or the pose slid while driving it. Say so rather than claiming
-        // arrival -- the caller re-plans, and a false arrival would have it pick
-        // a different goal from a place it never got to.
+    if (!grid.clearSegment(position, path_[next_])) {
+        clear();  // A new obstacle or pose correction invalidated the approach.
         return stop();
+    }
+    while (next_ + 1 < path_.size() && distanceTo(pose, path_[next_]) < kLookaheadM &&
+           grid.clearSegment(position, path_[next_ + 1])) {
+        ++next_;
     }
 
     const float dx = path_[next_].x - pose.x;

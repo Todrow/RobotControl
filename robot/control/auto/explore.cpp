@@ -339,5 +339,5 @@ proto::DriveCommand Explorer::step(const MapSnapshot& snapshot) {
         }
         finished_ = false;
     }
-    return follower_.step(snapshot.pose, options_);
+    return follower_.step(snapshot.pose, options_, cost_);
 }

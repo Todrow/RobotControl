@@ -49,9 +49,7 @@ void paint(OccupancyGrid& grid, int x0, int y0, int x1, int y1, Cell what) {
     }
 }
 
-// The grid is 400 cells across, so this reaches past either edge: a wall has to
-// span the whole map or a route simply drives round the end of it.
-constexpr int kEdge = 250;
+constexpr int kEdge = OccupancyGrid::kCells;
 
 // Independent restatement of the cost rule, so that comparing A* against the
 // sweep compares two implementations rather than one implementation twice.
@@ -114,7 +112,7 @@ int main() {
               "A* and the sweep must agree on what the cheapest route costs");
 
         // Going round the wall is at least the detour up to the gap and back.
-        check(walked > 4.0f, "the route must actually go round, not through");
+        check(walked > 40 * OccupancyGrid::kResolution, "the route must actually go round, not through");
     }
 
     // --- inflation closes a gap narrower than the robot ---------------------
@@ -222,11 +220,11 @@ int main() {
         cost.build(grid, 0.0f);
 
         planner::DistanceField field;
-        planner::sweep(cost, at(0, 0), 1.0f, 1.5f, field);
+        planner::sweep(cost, at(0, 0), 1.0f, 15 * OccupancyGrid::kResolution, field);
         check(field.reached(at(5, 0)), "half a metre away is inside a 1.5 m bound");
         check(!field.reached(at(30, 0)), "three metres away is outside it");
-        check(field.travel(at(10, 0)) > 0.99f && field.travel(at(10, 0)) < 1.01f,
-              "ten cells of open floor must cost one metre");
+        check(std::abs(field.travel(at(10, 0)) - 10 * OccupancyGrid::kResolution) < 1e-4f,
+              "open floor must cost the distance walked");
     }
 
     // --- a box shoved in front of a driving robot must not strand it ---------
@@ -242,7 +240,7 @@ int main() {
         paint(grid, 1, -6, 2, 6, Cell::Occupied);  // a box one cell ahead of the robot
 
         planner::CostGrid cost;
-        cost.build(grid, 0.20f);
+        cost.build(grid, 2 * OccupancyGrid::kResolution);
 
         // The premise: the robot really is standing inside inflated ground, and
         // so is the cell right behind it. Without both, this fixture would not be
@@ -284,6 +282,30 @@ int main() {
         check(planner::findPath(cost, at(-20, 0), at(20, 0), 1.0f, around),
               "a robot on open floor still finds its way round the box");
         check(!anyBlocked(cost, around), "and its route keeps out of the inflation entirely");
+    }
+
+    // A target directly behind a wall used to draw the escape through it.
+    {
+        OccupancyGrid grid;
+        paint(grid, 1, -6, 1, 6, Cell::Occupied);
+        planner::CostGrid cost;
+        cost.build(grid, 2 * OccupancyGrid::kResolution);
+        const int start = at(0, 0);
+        const int goal = at(10, 0);
+        std::vector<int> route;
+        check(planner::findPath(cost, start, goal, 0.0f, route), "finite wall has a detour");
+        check(route.size() > 1 && route[1] == at(-1, 0), "escape away from the wall first");
+        for (int n : route) {
+            if (planner::CostGrid::cellX(n) == planner::CostGrid::cellX(at(1, 0)))
+                check(std::abs(planner::CostGrid::cellY(n) - OccupancyGrid::centre()) >= 9,
+                      "cross the wall line beyond its end with clearance");
+        }
+        paint(grid, 1, -kEdge, 1, kEdge, Cell::Occupied);
+        cost.build(grid, 2 * OccupancyGrid::kResolution);
+        check(!planner::findPath(cost, start, goal, 0.0f, route), "a sealed wall has no detour");
+        planner::DistanceField field;
+        planner::sweep(cost, start, 0.0f, 4.0f, field);
+        check(!field.reached(goal), "the sweep cannot escape through a wall either");
     }
 
     if (failures != 0) {

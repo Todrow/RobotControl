@@ -48,24 +48,21 @@ std::vector<uint8_t> flatten(const OccupancyGrid& grid) {
     return cells;
 }
 
-// Every Nth waypoint, plus the last one. A route across the map is hundreds of
-// 10 cm cells long and the operator cannot see the difference; the last point
-// is kept unconditionally because that is where the line has to end for the
-// drawn route to reach the goal marker.
+// Keep turns when a route exceeds the wire limit. If even the turns do
+// not fit, transmit the prefix; a chord to the goal could cross a wall.
 std::vector<mapproto::PathPoint> thin(const std::vector<WorldPoint>& path) {
     std::vector<mapproto::PathPoint> points;
-    if (path.empty()) return points;
-    const size_t stride =
-        (path.size() + mapproto::MAX_PATH_POINTS - 1) / mapproto::MAX_PATH_POINTS;
-    for (size_t i = 0; i < path.size(); i += stride) points.push_back({path[i].x, path[i].y});
-    const WorldPoint& last = path.back();
-    if (!points.empty() && points.back().x == last.x && points.back().y == last.y) return points;
-    // Overwrite rather than append once the array is full, so the count the
-    // reader validates against can never be exceeded by one.
-    if (points.size() < mapproto::MAX_PATH_POINTS)
-        points.push_back({last.x, last.y});
-    else
-        points.back() = {last.x, last.y};
+    for (size_t i = 0; i < path.size(); ++i) {
+        if (path.size() > mapproto::MAX_PATH_POINTS && i > 0 && i + 1 < path.size()) {
+            const float dx = path[i].x - path[i - 1].x;
+            const float dy = path[i].y - path[i - 1].y;
+            const float nx = path[i + 1].x - path[i].x;
+            const float ny = path[i + 1].y - path[i].y;
+            if (std::abs(dx * ny - dy * nx) < 1e-7f && dx * nx + dy * ny > 0) continue;
+        }
+        points.push_back({path[i].x, path[i].y});
+        if (points.size() == mapproto::MAX_PATH_POINTS) break;
+    }
     return points;
 }
 

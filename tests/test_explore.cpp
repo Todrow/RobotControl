@@ -69,6 +69,22 @@ float distance(const WorldPoint& a, float x, float y) {
 
 int main() {
     AutonomyOptions options;
+    // The points around this corner are all within lookahead. Aiming straight
+    // at the goal would cross the occupied cell immediately east of the robot.
+    {
+        OccupancyGrid grid;
+        const float cell = OccupancyGrid::kResolution;
+        fill(grid, cell, 0.0f, cell, 0.0f, true);
+        planner::CostGrid cost;
+        cost.build(grid, 0.0f);
+        PathFollower follower;
+        const WorldPoint goal{2 * cell, 0.0f};
+        follower.setPath({{0.0f, cell}, {cell, cell}, {2 * cell, cell}, goal}, goal);
+        const auto command = follower.step(Pose2D{}, options, cost);
+        check(!follower.arrived(), "a nearby goal behind a wall is not reached");
+        check(command.direction == proto::Direction::LEFT, "turn toward the clear waypoint");
+    }
+
     // Re-plan on every step. Left at the real 700 ms these tests would run
     // faster than the period and never plan twice, so "the goal is not
     // re-picked" would pass without the commit logic ever being asked.

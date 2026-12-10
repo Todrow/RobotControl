@@ -99,7 +99,7 @@ proto::DriveCommand GotoPoint::step(const MapSnapshot& snapshot, const Pose2D& s
         }
     }
 
-    const proto::DriveCommand command = follower_.step(steering_pose, options_);
+    const proto::DriveCommand command = follower_.step(steering_pose, options_, cost_);
     if (follower_.arrived()) {
         arrived_ = true;
         follower_.clear();

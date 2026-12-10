@@ -20,6 +20,8 @@
 #include "options.h"
 #include "protocol.h"
 
+namespace planner { class CostGrid; }
+
 class PathFollower {
 public:
     // How far ahead on the path to aim. Too short and the robot wobbles chasing
@@ -48,7 +50,8 @@ public:
     bool arrived() const noexcept { return arrived_; }
 
     // One steering decision against the current pose.
-    proto::DriveCommand step(const Pose2D& pose, const AutonomyOptions& options);
+    proto::DriveCommand step(const Pose2D& pose, const AutonomyOptions& options,
+                             const planner::CostGrid& grid);
 
 private:
     std::vector<WorldPoint> path_;
