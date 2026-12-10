@@ -18,9 +18,16 @@ int main() {
     const float h=imu.filter.heading;
     tick();
     check(std::fabs(imu.filter.heading-h-.21f)<.01f, "MPU gyro scaling and time integration");
+    Wire.be(0x47,0);
     send("R:50%|L:50%\n");
     tick();
-    check(yawControl.correction>0, "straight motion applies gyro correction");
+    const auto rightBase = fakeDuty[RIGHT_CHANNEL];
+    const auto leftBase = fakeDuty[LEFT_CHANNEL];
+    Wire.be(0x47,3275); // CCW disturbance, +50 deg/s
+    tick();
+    check(yawControl.correction < 0 && fakeDuty[RIGHT_CHANNEL] < rightBase &&
+          fakeDuty[LEFT_CHANNEL] > leftBase, "forward PWM opposes CCW yaw with swapped channels");
+    Wire.be(0x47,0);
     send("R:50%|L:-50%\n");
     check(yawControl.correction==0, "turn command removes correction without waiting for IMU");
 
@@ -28,12 +35,21 @@ int main() {
     tick(80);
     check(Serial1.output.find("LIGHT:1024|MV:1234\n")!=std::string::npos &&
           Serial1.output.find("G:")!=std::string::npos, "light and heading use separate telemetry lines");
+    send("R:-50%|L:-50%\n");
+    tick();
+    const auto rightReverse = fakeDuty[RIGHT_CHANNEL];
+    const auto leftReverse = fakeDuty[LEFT_CHANNEL];
+    Wire.be(0x47,3275);
+    tick();
+    check(yawControl.correction < 0 && fakeDuty[RIGHT_CHANNEL] < rightReverse &&
+          fakeDuty[LEFT_CHANNEL] > leftReverse, "reverse PWM also opposes CCW yaw");
     const float beforeLoss=imu.filter.heading;
     Wire.shortMpu=true;
     Serial1.output.clear();
     tick(100);
     check(!imu.fresh() && Serial1.output.find("G:")==std::string::npos, "short I2C read suppresses heading");
-    check(yawControl.correction==0, "sensor loss clears steering correction");
+    check(yawControl.correction==0 && fakeDuty[RIGHT_CHANNEL] == rightReverse &&
+          fakeDuty[LEFT_CHANNEL] == leftReverse, "sensor loss restores the uncorrected drive PWM");
     tick(1000);
     Wire.shortMpu=false;
     tick();

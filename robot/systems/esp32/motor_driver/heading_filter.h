@@ -105,21 +105,47 @@ private:
 
 class YawControl {
 public:
-    // Command sign changes, intentional turns, stop and sensor loss clear I.
+    // Speed changes and repeated straight commands keep the same heading.
     void command(int right, int left) {
         const int direction = right == left && right != 0 ? (right > 0 ? 1 : -1) : 0;
         if (direction != direction_ || direction == 0) reset();
         direction_ = direction;
     }
-    void update(float rate, float dt) {
-        if (!direction_ || dt <= 0 || dt > .1f || !std::isfinite(rate)) { reset(); return; }
-        integral_ = clamp(integral_ + rate*dt, -40/.15f, 40/.15f);
-        correction = static_cast<int>(clamp(6*rate + .15f*integral_, -40, 40));
+    void update(float heading, float rate, float dt) {
+        if (!direction_ || !(dt > 0 && dt <= .1f) ||
+            !std::isfinite(heading) || !std::isfinite(rate)) {
+            reset();
+            return;
+        }
+        if (!holding_) {
+            target_ = heading;
+            holding_ = true;
+        }
+
+        const float error = wrap(target_ - heading);
+        // Differentiate the measurement directly using the gyro. A positive
+        // output requests a counterclockwise turn in either drive direction.
+        const float pd = kP * error - kD * rate;
+        const float nextIntegral = clamp(integral_ + kI * error * dt,
+                                         -kMaxCorrectionUs, kMaxCorrectionUs);
+        const float nextOutput = pd + nextIntegral;
+        // Integrate within the output limit or when the error unwinds I.
+        if ((nextOutput <= kMaxCorrectionUs || nextIntegral < integral_) &&
+            (nextOutput >= -kMaxCorrectionUs || nextIntegral > integral_))
+            integral_ = nextIntegral;
+        correction = static_cast<int>(std::lround(
+            clamp(pd + integral_, -kMaxCorrectionUs, kMaxCorrectionUs)));
     }
-    void reset() { integral_ = 0; correction = 0; }
+    void reset() { holding_ = false; integral_ = 0; correction = 0; }
     int correction = 0;
 private:
-    float integral_ = 0;
+    // Output is the total differential correction in ESC pulse microseconds.
+    static constexpr float kP = 2.0f;
+    static constexpr float kI = 0.6f;
+    static constexpr float kD = 0.35f;
+    static constexpr float kMaxCorrectionUs = 40.0f;
+    float target_ = 0, integral_ = 0;
+    bool holding_ = false;
     int direction_ = 0;
 };
 } // namespace robot_imu

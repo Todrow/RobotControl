@@ -111,8 +111,8 @@ void applyPulses() {
 #else
   constexpr int half = 0;
 #endif
-  writePulse(RIGHT_CHANNEL, pulseFor(lastRightPercent, RIGHT_DIRECTION, RIGHT_TRIM_US, RIGHT_GAIN_PERMILLE, -half));
-  writePulse(LEFT_CHANNEL, pulseFor(lastLeftPercent, LEFT_DIRECTION, LEFT_TRIM_US, LEFT_GAIN_PERMILLE, half));
+  writePulse(RIGHT_CHANNEL, pulseFor(lastRightPercent, RIGHT_DIRECTION, RIGHT_TRIM_US, RIGHT_GAIN_PERMILLE, half));
+  writePulse(LEFT_CHANNEL, pulseFor(lastLeftPercent, LEFT_DIRECTION, LEFT_TRIM_US, LEFT_GAIN_PERMILLE, -half));
 }
 void stopMotors() {
   lastRightPercent = lastLeftPercent = 0;
@@ -165,6 +165,7 @@ void receiveByte(char ch) {
         commandActive = true;
 #ifdef ROBOT_ENABLE_GYRO_STEERING
         yawControl.command(lastRightPercent, lastLeftPercent);
+        if (!imu.fresh()) yawControl.reset();
 #endif
         applyPulses();
       }
@@ -241,10 +242,11 @@ void loop() {
   }
 #ifdef ROBOT_ENABLE_GYRO_STEERING
   if (!imu.fresh() || !commandActive) {
+    const bool wasCorrecting = yawControl.correction != 0;
     yawControl.reset();
-    if (commandActive) applyPulses();
+    if (commandActive && wasCorrecting) applyPulses();
   } else if (sampled) {
-    yawControl.update(imu.filter.rate, imu.dt);
+    yawControl.update(imu.filter.heading, imu.filter.rate, imu.dt);
     applyPulses();
   }
 #endif
