@@ -52,7 +52,7 @@ Ms burstLength(StopAndScan& pacer, Clock::time_point start, const proto::DriveCo
 }
 
 void testPivotBurstIsShort() {
-    StopAndScan pacer;
+    StopAndScan pacer(true);
     const auto scan = freshScan();
     const Ms length = burstLength(pacer, Clock::time_point{}, kPivot, scan);
     // The whole design rests on this number: at the 360-450 deg/s measured on
@@ -63,7 +63,7 @@ void testPivotBurstIsShort() {
 }
 
 void testStraightBurstIsLonger() {
-    StopAndScan pacer;
+    StopAndScan pacer(true);
     const auto scan = freshScan();
     const Ms length = burstLength(pacer, Clock::time_point{}, kForward, scan);
     check(length > StopAndScan::kTurnPulse,
@@ -78,7 +78,7 @@ void testStraightBurstIsLonger() {
 // a pivot must be cut at the pivot budget, not allowed to spend the far longer
 // straight-line budget on rotation.
 void testSwitchingIntoPivotCutsTheBurstShort() {
-    StopAndScan pacer;
+    StopAndScan pacer(true);
     const auto scan = freshScan();
     const Clock::time_point start{};
 
@@ -94,7 +94,7 @@ void testSwitchingIntoPivotCutsTheBurstShort() {
 }
 
 void testPauseWaitsForScansNotForTheClock() {
-    StopAndScan pacer;
+    StopAndScan pacer(true);
     auto scan = freshScan();
     const Clock::time_point start{};
     const Ms burst = burstLength(pacer, start, kPivot, scan);
@@ -119,7 +119,7 @@ void testPauseWaitsForScansNotForTheClock() {
 // SLAM rejecting every scan must not wedge the robot: with nothing accepted the
 // counter never moves, so only the ceiling can end the pause.
 void testPauseGivesUpAtTheCeiling() {
-    StopAndScan pacer;
+    StopAndScan pacer(true);
     const auto scan = freshScan();
     const Clock::time_point start{};
     const Ms burst = burstLength(pacer, start, kPivot, scan);
@@ -134,7 +134,7 @@ void testPauseGivesUpAtTheCeiling() {
 // A planner STOP is not a burst -- nothing is moving, so nothing is smearing --
 // and standing still on the planner's orders must not eat the next burst.
 void testPlannerStopDoesNotConsumeABurst() {
-    StopAndScan pacer;
+    StopAndScan pacer(true);
     const auto scan = freshScan();
     const Clock::time_point start{};
 
@@ -150,7 +150,7 @@ void testPlannerStopDoesNotConsumeABurst() {
 // The explorer's goal deadline subtracts this, so it has to count the pauses and
 // nothing else.
 void testPausedTotalCountsOnlyPauses() {
-    StopAndScan pacer;
+    StopAndScan pacer(true);
     const auto scan = freshScan();
     const Clock::time_point start{};
     check(pacer.pausedTotal() == Ms(0), "nothing is paused before the first burst");
@@ -170,7 +170,11 @@ void testPausedTotalCountsOnlyPauses() {
 }  // namespace
 
 int main() {
-    check(kStopAndScan, "these tests describe the crutch while it is switched on");
+    StopAndScan continuous;
+    const auto scan = freshScan();
+    check(burstLength(continuous, Clock::time_point{}, kPivot, scan) == Ms(-1),
+          "default configuration allows continuous pivoting");
+    check(!moving(continuous.gate(Clock::now(), kStop, scan)), "STOP passes through");
 
     testPivotBurstIsShort();
     testStraightBurstIsLonger();

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "map_protocol.h"
+#include <atomic>
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -20,6 +22,25 @@ enum class DriveClearance { Clear, Blocked, Unknown };
 // telemetry read.
 class ObstacleState {
 public:
+    void setClearancePercent(uint16_t percent) { clearance_percent_.store(percent); }
+
+    mapproto::StopZones stopZones(const RobotFootprint& hull, const BrakingZone& zone,
+                                 std::chrono::milliseconds max_age) const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!fresh(std::chrono::steady_clock::now(), max_age) || !straight_travel_) return {};
+        const auto speed = demand_.speed;
+        const auto brake = [&](size_t i) {
+            const bool driven = demand_.direction == (i ? proto::Direction::BACKWARD : proto::Direction::FORWARD);
+            const float floor = driven ? speed * zone.max_speed_mm_s : 0.0f;
+            return (thresholdsFor(zone, std::max(floor, straight_travel_->closing_mm_s[i])).red_mm
+                    - zone.red_base_mm) / 1000.0f;
+        };
+        const bool arc = turns(demand_.direction) && !pivot(demand_.direction);
+        const float turn = arc ? scaledThresholds(zone, std::max(turn_closing_, speed * zone.max_speed_mm_s)).red_mm :
+                                 pivotThresholds(zone, pivot(demand_.direction) ? speed : 0.0f).red_mm;
+        return {hull.front_m, hull.back_m, hull.half_width_m, zone.red_base_mm * scale_ / 1000.0f,
+                brake(0), brake(1), hull.radiusM() + turn / 1000.0f};
+    }
     // The lidar thread estimates closing speed and stores one coherent sample.
     void update(const LidarDistances& distances, const BrakingZone& zone, float commanded_mm_s,
                 proto::Direction commanded_direction,
@@ -31,14 +52,15 @@ public:
         const bool consecutive = have_prev_ && dt > tuning::safety::min_closing_interval_s &&
                                  dt < tuning::safety::max_closing_interval_s;
         std::optional<StraightTravel> travel;
+        const float scale = clearance_percent_.load() / 100.0f;
         if (scan) {
             travel.emplace();
-            travel->distance_mm = {straightTravelMm(*scan, false, hull, zone.red_base_mm),
-                                   straightTravelMm(*scan, true, hull, zone.red_base_mm)};
+            travel->distance_mm = {straightTravelMm(*scan, false, hull, zone.red_base_mm * scale),
+                                   straightTravelMm(*scan, true, hull, zone.red_base_mm * scale)};
             for (size_t i = 0; i < travel->distance_mm.size(); ++i) {
                 const float distance = travel->distance_mm[i];
                 const float previous = previous_straight_mm_[i];
-                if (consecutive && !turns(commanded_direction) &&
+                if (consecutive && scale == previous_scan_scale_ && !turns(commanded_direction) &&
                     std::isfinite(distance) && std::isfinite(previous)) {
                     travel->closing_mm_s[i] = std::max(0.0f, (previous - distance) / dt);
                 }
@@ -48,6 +70,7 @@ public:
             previous_straight_mm_.fill(std::numeric_limits<float>::infinity());
         }
 
+        previous_scan_scale_ = scale;
         SectorSpeeds closing{};
         if (consecutive) {
             for (size_t s = 0; s < proto::SECTOR_COUNT; ++s) {
@@ -90,6 +113,7 @@ public:
         have_prev_ = true;
 
         std::lock_guard<std::mutex> lock(mutex_);
+        scale_ = scale;
         turn_distances_ = turn_ranges;
         have_turn_geometry_ = turning != nullptr;
         turn_closing_ = turn_closing;
@@ -151,7 +175,7 @@ public:
             if (!(driven & sectorBit(s))) continue;
             float closing = turns(command.direction) ? turn_closing_ : closing_[s];
             if (!stationary_turn) closing = std::max(closing, command.speed * zone.max_speed_mm_s);
-            const auto thresholds = geometric_pivot ? turn_thresholds : thresholdsFor(zone, closing);
+            const auto thresholds = geometric_pivot ? turn_thresholds : scaledThresholds(zone, closing);
             if (distanceAt(ranges, s) <= thresholds.red_mm + extra_mm)
                 return DriveClearance::Blocked;
         }
@@ -159,6 +183,13 @@ public:
     }
 
 private:
+    std::atomic<uint16_t> clearance_percent_{100};
+    float scale_ = 1.0f; // applied to the scan held under mutex_
+    ObstacleThresholds scaledThresholds(const BrakingZone& zone, float closing) const {
+        auto result = thresholdsFor(zone, closing);
+        const float extra = zone.red_base_mm * (scale_ - 1.0f);
+        return {result.red_mm + extra, result.yellow_mm + extra};
+    }
     struct StraightTravel {
         std::array<float, 2> distance_mm{};
         std::array<float, 2> closing_mm_s{};
@@ -179,7 +210,7 @@ private:
         constexpr float kPivotClearanceMm = tuning::safety::pivot_clearance_mm;
         constexpr float kPivotSpeedAllowanceMm = tuning::safety::pivot_speed_margin_mm;
         const float brake_mm = thresholdsFor(zone, turn_closing_).red_mm - zone.red_base_mm;
-        const float red_mm = kPivotClearanceMm + kPivotSpeedAllowanceMm * speed + brake_mm;
+        const float red_mm = (kPivotClearanceMm + kPivotSpeedAllowanceMm * speed) * scale_ + brake_mm;
         return {red_mm, red_mm + zone.yellow_margin_mm};
     }
 
@@ -194,7 +225,11 @@ private:
             if (!pivot(command.direction) && (driven & sectorBit(s)))
                 closing[s] = std::max(closing[s], command.speed * zone.max_speed_mm_s);
         }
-        return evaluate(turning ? turn_distances_ : distances_, zone, closing);
+        SectorStatuses result;
+        for (int s = 0; s < proto::SECTOR_COUNT; ++s)
+            result[s] = classify(distanceAt(turning ? turn_distances_ : distances_, s),
+                                 scaledThresholds(zone, closing[s]));
+        return result;
     }
 
     proto::DriveCommand demand_{proto::Direction::STOP, 0.0f};
@@ -222,6 +257,7 @@ private:
     LidarDistances prev_distances_{};
     std::chrono::steady_clock::time_point prev_time_{};
     bool have_prev_ = false;
+    float previous_scan_scale_ = 1.0f;
     SectorSpeeds closing_ema_{};
     std::array<float, 2> previous_straight_mm_{std::numeric_limits<float>::infinity(),
                                                std::numeric_limits<float>::infinity()};

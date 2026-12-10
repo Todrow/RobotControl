@@ -37,6 +37,7 @@ public:
     bool connected() const noexcept { return static_cast<bool>(client_); }
     const std::string& peer() const noexcept { return peer_; }
 
+    void acknowledgeStop(const std::atomic<bool>& running);
     void disconnect() noexcept;
 
 private:

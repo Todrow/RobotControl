@@ -44,7 +44,7 @@ void runAutonomy(const RobotOptions& options, RobotState& state) {
     uint64_t measurement = 0;
     net::Clock::time_point inspection_deadline{};
     GotoPoint driver(options.autonomy, options.slam.min_score);
-    // Alternate motion with stationary scans while wheel odometry is unavailable.
+    // Optional stop-and-scan mode for hardware diagnostics.
     StopAndScan pacer;
 
     ReturnRoute return_route;
@@ -61,10 +61,10 @@ void runAutonomy(const RobotOptions& options, RobotState& state) {
         }
         if (mode != ControlMode::Return && latest && latest->tracking &&
             net::Clock::now() - latest->stamp < kPoseMaxAge) {
-            // Keep the route through an intentionally offline exploration too.
+            // Record inspection travel as well as operator and goal-directed travel.
             // No route is seeded before a command connection has ever existed.
             if (linked || return_route.available()) {
-                if (mode != ControlMode::Explore) return_route.observe(latest->pose);
+                return_route.observe(latest->pose);
             }
         }
         state.return_available.store(return_route.available());
@@ -77,7 +77,6 @@ void runAutonomy(const RobotOptions& options, RobotState& state) {
             if (mode == ControlMode::Return) return_route.start();
             if (previous == ControlMode::Return && mode != ControlMode::Return) return_route.clear();
             if (previous == ControlMode::Explore && mode != ControlMode::Explore) {
-                return_route.clear();
                 if (measurement > state.measurement_completed.load())
                     state.measurement_failed.store(measurement);
             }
@@ -128,9 +127,13 @@ void runAutonomy(const RobotOptions& options, RobotState& state) {
             continue;
         }
 
+        Pose2D steering_pose = snapshot->pose;
+        steering_pose.theta = static_cast<float>(std::remainder(steering_pose.theta +
+            state.imu.rotationSince(snapshot->imu_at_pose, net::Clock::now()), 2.0 * imu::kPi));
+
         if (mode == ControlMode::Return) {
             state.autonomy.publish(pacer.gate(net::Clock::now(),
-                return_route.step(snapshot->pose, options.autonomy.speed), snapshot));
+                return_route.step(steering_pose, options.autonomy.speed), snapshot));
             state.plan.publish({!return_route.finished(), return_route.goal(), return_route.path()});
             if (return_route.finished()) {
                 state.autonomy.publish(stop());
@@ -158,7 +161,7 @@ void runAutonomy(const RobotOptions& options, RobotState& state) {
             }
 
             state.autonomy.publish(
-                pacer.gate(net::Clock::now(), driver.step(*snapshot), snapshot));
+                pacer.gate(net::Clock::now(), driver.step(*snapshot, steering_pose), snapshot));
             publishPlan(state, driver);
             if (driver.arrived() || driver.unreachable()) {
                 // Nothing left to do with this target. Sitting in an autonomous
@@ -176,7 +179,7 @@ void runAutonomy(const RobotOptions& options, RobotState& state) {
             const int cm = state.inspection_distance_cm.exchange(0);
             const float distance = cm > 0 ? cm / 100.0f : options.inspection_distance_m;
             const auto now = net::Clock::now();
-            inspection.start(snapshot->pose, now, distance);
+            inspection.start(steering_pose, now, distance);
             inspection_deadline = now + std::max(kMinimumInspectionBudget,
                 2 * Inspection::outboundBudget(distance) +
                 std::chrono::seconds(tuning::inspection::mission_margin_s));
@@ -205,7 +208,7 @@ void runAutonomy(const RobotOptions& options, RobotState& state) {
             obstacle = clearance == DriveClearance::Blocked;
         }
         const auto before = inspection.phase();
-        const auto wanted = inspection.step(snapshot->pose, net::Clock::now(), options.autonomy.speed,
+        const auto wanted = inspection.step(steering_pose, net::Clock::now(), options.autonomy.speed,
             obstacle, measurement != 0 && state.measurement_completed.load() >= measurement);
         if (obstacle && before != inspection.phase())
             std::printf("[inspection] obstacle ahead; stopping for measurement and turn\n");

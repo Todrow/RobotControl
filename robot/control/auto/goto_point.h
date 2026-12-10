@@ -42,7 +42,7 @@ public:
     // to; there is no queue, because a second tap means "not there, here".
     void setTarget(const WorldPoint& target);
 
-    proto::DriveCommand step(const MapSnapshot& snapshot);
+    proto::DriveCommand step(const MapSnapshot& snapshot, const Pose2D& steering_pose);
 
     // Done with this target, for either reason. The caller drops back to manual
     // on either of these -- sitting in an autonomous mode with nothing to do

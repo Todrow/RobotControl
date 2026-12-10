@@ -120,7 +120,7 @@ namespace autonomy {
 inline constexpr float speed = 0.25f;                       // Мощность автономного движения, доля от полной.
 inline constexpr int cycle_ms = 50;                         // Период обновления команды.
 inline constexpr int pose_max_age_ms = 500;                 // Допустимый возраст позы для движения.
-inline constexpr bool stop_and_scan = true;                 // Чередовать движение со сканированием на месте.
+inline constexpr bool stop_and_scan = false;                 // Чередовать движение со сканированием на месте.
 inline constexpr int turn_pulse_ms = 65;                    // Длительность импульса разворота.
 inline constexpr int drive_pulse_ms = 400;                  // Длительность импульса движения.
 inline constexpr int clean_scans = 3;                       // Число принятых сканов перед движением.

@@ -1,6 +1,7 @@
 #include "main_window.h"
 
 #include <QCursor>
+#include <QCloseEvent>
 #include <QDial>
 #include <QHBoxLayout>
 #include <QInputDialog>
@@ -11,6 +12,8 @@
 #include <QMouseEvent>
 #include <QPushButton>
 #include <QSpinBox>
+#include <QSlider>
+#include <QLocale>
 #include <QTcpSocket>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -86,7 +89,7 @@ MainWindow::MainWindow(QWidget* parent)
     yaw_view_->show();
     map_view_ = new MapView(this);
     map_view_->setAttribute(Qt::WA_NativeWindow);
-    map_view_->hide();  // off until the operator asks for it
+    map_view_->show();
     connect(map_view_, &MapView::goalPicked, this, &MainWindow::onGoalPicked);
     connect(map_view_, &MapView::goalCleared, this, &MainWindow::onGoalCleared);
     // The map is a native window, so clicking it takes keyboard focus at the
@@ -139,9 +142,14 @@ MainWindow::MainWindow(QWidget* parent)
     }
 }
 
+void MainWindow::closeEvent(QCloseEvent* event) {
+    if (conn_.running()) onConnectClicked();
+    QMainWindow::closeEvent(event);
+}
+
 MainWindow::~MainWindow() {
-    video_.stop();
     conn_.stop();
+    video_.stop();
     map_client_.stop();
 }
 
@@ -175,7 +183,7 @@ void MainWindow::buildConnectBar() {
     link_test_button_ = new QPushButton(QStringLiteral("Потеря связи"), bar_);
     link_test_button_->setEnabled(false);
     link_test_button_->setToolTip(QStringLiteral(
-        "Приостановить командный канал. По карте можно следить за возвратом или осмотром."));
+        "Приостановить командный канал. По карте можно следить за возвратом."));
     connect(link_test_button_, &QPushButton::clicked, this, &MainWindow::onLinkTestClicked);
     map_button_ = new QPushButton(QStringLiteral("Карта"), bar_);
     map_button_->setCheckable(true);
@@ -241,6 +249,19 @@ void MainWindow::buildPowerPanel() {
     layout->addWidget(caption);
     layout->addWidget(power_dial_, 0, Qt::AlignHCenter);
     layout->addWidget(power_label_);
+    auto* clearance_label = new QLabel(QStringLiteral("Зазор ×1,00"), power_panel_);
+    clearance_label->setAlignment(Qt::AlignCenter);
+    auto* clearance = new QSlider(Qt::Horizontal, power_panel_);
+    clearance->setRange(mapproto::MIN_CLEARANCE_PERCENT, mapproto::MAX_CLEARANCE_PERCENT);
+    clearance->setValue(100);
+    clearance->setFocusPolicy(Qt::NoFocus);
+    clearance->setToolTip(QStringLiteral("Коэффициент минимального зазора до стен"));
+    connect(clearance, &QSlider::valueChanged, this, [this, clearance_label](int value) {
+        map_client_.setClearancePercent(value);
+        clearance_label->setText(QStringLiteral("Зазор ×%1").arg(QLocale().toString(value / 100.0, 'f', 2)));
+    });
+    layout->addWidget(clearance_label);
+    layout->addWidget(clearance);
     power_panel_->adjustSize();
     power_panel_->show();
 
@@ -259,7 +280,13 @@ void MainWindow::layoutOverlays() {
     // whole picture, and panels the operator still has to reach -- the connect
     // bar, the power dial, the HUD -- would otherwise be underneath it.
     if (map_view_) {
-        map_view_->setGeometry(area);
+        if (map_button_->isChecked()) {
+            map_view_->setGeometry(area);
+        } else {
+            const int side = std::clamp(area.height() / 3, 140, 240);
+            map_view_->setGeometry(area.left() + kMargin, area.top() + bar_->height() + 2 * kMargin,
+                                   side, side);
+        }
         map_view_->raise();
         map_view_->update();
     }
@@ -406,8 +433,8 @@ void MainWindow::onGoalCleared() {
 
 void MainWindow::onMapToggled() {
     if (!map_view_ || !map_button_) return;
-    map_view_->setVisible(map_button_->isChecked());
-    if (map_button_->isChecked()) layoutOverlays();
+    map_view_->setCompact(!map_button_->isChecked());
+    layoutOverlays();
     video_widget_->setFocus();  // keep the keys driving the robot
 }
 
@@ -432,8 +459,9 @@ void MainWindow::onMapStatus(bool connected) {
 
 void MainWindow::onConnectClicked() {
     if (conn_.running()) {
+        input_.releaseKeys();
+        const bool stopped = conn_.stop();
         video_.stop();
-        conn_.stop();
         map_client_.stop();
         code_timeout_->stop();
         code_socket_->abort();
@@ -448,6 +476,9 @@ void MainWindow::onConnectClicked() {
         hud_->setLinkQuality(-1);
         yaw_view_->clearActualYaw();
         connect_button_->setText(QStringLiteral("Подключиться"));
+        if (!stopped)
+            QMessageBox::warning(this, QStringLiteral("Нет подтверждения"),
+                QStringLiteral("Робот не подтвердил остановку. При обрыве связи он может выполнять возврат."));
         return;
     }
 
@@ -496,6 +527,7 @@ void MainWindow::onTelemetry(proto::Telemetry telemetry) {
 }
 
 void MainWindow::onCommandStatus(bool connected) {
+    if (!connected) input_.releaseKeys();
     command_up_ = connected;
     hud_->setLinkStatus(command_up_, telemetry_up_);
     updateMissionButtons();

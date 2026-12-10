@@ -40,6 +40,9 @@ constexpr uint16_t MSG_GOAL = 3;
 constexpr uint16_t MSG_RESET = 4;
 constexpr uint16_t MSG_MEASURE = 5; // stationary light measurement at the current sticker
 constexpr uint16_t MSG_INSPECT = 6; // uint16_t travel distance in centimetres
+constexpr uint16_t MSG_CLEARANCE = 7; // uint16_t percent of base clearance
+constexpr int MIN_CLEARANCE_PERCENT = 50;
+constexpr int MAX_CLEARANCE_PERCENT = 300;
 constexpr int MIN_INSPECTION_CM = 10;
 constexpr int MAX_INSPECTION_CM = 300;
 
@@ -60,6 +63,12 @@ struct FrameHeader {
 
 // Fixed part of MSG_MAP. The run-length encoded cells follow it, and after
 // those, `path_points` waypoints.
+struct StopZones {
+    float front_m, back_m, half_width_m; // footprint from lidar origin
+    float margin_m, front_brake_m, back_brake_m;
+    float turn_radius_m; // swept hull plus the active turn allowance
+};
+
 struct MapHeader {
     float pose_x;
     float pose_y;
@@ -77,6 +86,7 @@ struct MapHeader {
     float goal_x;
     float goal_y;
     uint16_t path_points;
+    StopZones zones; // zero when lidar protection is disabled or stale
 };
 
 // One run of identical cells. 0 = unknown, 1 = free, 2 = occupied.
@@ -99,7 +109,7 @@ struct GoalBody {
 #pragma pack(pop)
 
 static_assert(sizeof(FrameHeader) == 6);
-static_assert(sizeof(MapHeader) == 38);
+static_assert(sizeof(MapHeader) == 66);
 static_assert(sizeof(CellRun) == 3);
 static_assert(sizeof(PathPoint) == 8);
 static_assert(sizeof(GoalBody) == 8);

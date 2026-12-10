@@ -157,6 +157,7 @@ void runControlLoop(const RobotOptions& options, RobotState& state, VideoTarget&
 
     Teleop teleop;
     std::optional<net::Deadline> video_until;
+    bool require_neutral = false;
 
     while (state.running.load()) {
         applyModeRequest(state);
@@ -202,7 +203,8 @@ void runControlLoop(const RobotOptions& options, RobotState& state, VideoTarget&
         teleop.reset();
         bool connection_lost = false;
         bool gate_blocking = false;
-        bool manual_motion = false;
+        bool session_motion = false;
+        bool end_requested = false;
         proto::DriveCommand last_manual{proto::Direction::STOP, 0.0f};
         auto last_service = net::Clock::now();
         auto last_frame = last_service;
@@ -238,6 +240,16 @@ void runControlLoop(const RobotOptions& options, RobotState& state, VideoTarget&
                                  static_cast<long long>(kReceiveTimeout.count()));
                 break;
             }
+            if (frame.drive_cmd.direction == proto::END_SESSION && frame.drive_cmd.speed == 0) {
+                end_requested = true;
+                require_neutral = true;
+                state.command_link_up.store(false);
+                state.mode_requested.store(ControlMode::Manual);
+                state.mode.store(ControlMode::Manual);
+                state.autonomy.clear();
+                state.goal_request.clear();
+                break;
+            }
             if (!validDesiredState(frame)) {
                 std::fprintf(stderr, "[cmd] invalid command; closing connection\n");
                 break;
@@ -248,11 +260,16 @@ void runControlLoop(const RobotOptions& options, RobotState& state, VideoTarget&
             // immediately even if the operator is sending neutral commands.
             if (state.mode.load() == ControlMode::Return ||
                 state.mode_requested.load() == ControlMode::Return) {
+                require_neutral = true;
                 state.mode_requested.store(ControlMode::Manual);
                 state.mode.store(ControlMode::Manual);
                 state.autonomy.clear();
             }
-            const OperatorIntent intent = intentFrom(frame);
+            OperatorIntent intent = intentFrom(frame);
+            if (require_neutral) {
+                if (intent.drive.direction == proto::Direction::STOP) require_neutral = false;
+                intent.drive = {proto::Direction::STOP, 0.0f};
+            }
             last_manual = teleop.drive(intent);
             operatorTookOver(intent, state);
             if (last_manual.direction != proto::Direction::STOP && last_manual.speed > 0) {
@@ -293,8 +310,8 @@ void runControlLoop(const RobotOptions& options, RobotState& state, VideoTarget&
                 state.abort();
                 break;
             }
-            if (!driving_itself && allowed.direction != proto::Direction::STOP && allowed.speed > 0.0f)
-                manual_motion = true;
+            if (allowed.direction != proto::Direction::STOP && allowed.speed > 0.0f)
+                session_motion = true;
             publishSensors(drive, state);
             if (teleop.accept(intent) && !driving_itself) {
                 const WheelPower wheels = driveWheelPower(requested);
@@ -309,16 +326,17 @@ void runControlLoop(const RobotOptions& options, RobotState& state, VideoTarget&
         recordAllowed(state, {proto::Direction::STOP, 0.0f});
         gated({proto::Direction::STOP, 0.0f}, options, state);
         const bool drive_stopped = drive.stop();
+        if (end_requested && drive_stopped) link.acknowledgeStop(state.running);
+        if (connection_lost && (session_motion || state.mode.load() != ControlMode::Manual))
+            require_neutral = true;
         // Keep video aimed at the operator while an offline mission is active.
         if (!drive_stopped || !servos.release()) state.abort();
-        // Manual driving and a one-off goal return on unexpected link loss.
-        // Explore is an explicitly authorised offline mission (bounded above).
-        if (connection_lost && state.mode.load() != ControlMode::Explore &&
-            (manual_motion || state.mode.load() == ControlMode::Goto) &&
-            state.return_available.load() && state.running.load()) {
-            state.mode_requested.store(ControlMode::Return);
+        if (connection_lost && state.mode.load() != ControlMode::Return) {
+            const bool retrace = (session_motion || state.mode.load() != ControlMode::Manual) &&
+                                 state.return_available.load() && state.running.load();
             state.autonomy.clear();
-            std::printf("[cmd] link lost; stopped, requesting recorded-route return\n");
+            state.mode_requested.store(retrace ? ControlMode::Return : ControlMode::Manual);
+            if (retrace) std::printf("[cmd] link lost; stopped, requesting recorded-route return\n");
         }
         if (state.mode.load() == ControlMode::Manual && state.mode_requested.load() == ControlMode::Manual) {
             video_target.clearPeer();

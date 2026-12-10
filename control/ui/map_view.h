@@ -26,6 +26,7 @@ public:
 
     void setMap(const MapFrame& frame);
     void clearMap();
+    void setCompact(bool compact) { compact_ = compact; update(); }
     void setLinkStatus(bool connected);
 
     // A tap the operator has made but the robot has not confirmed yet. Drawn
@@ -68,6 +69,7 @@ private:
     QPointF worldToWidget(const Placement& at, float x, float y) const;
     bool widgetToWorld(const Placement& at, const QPointF& point, float& x, float& y) const;
 
+    bool compact_ = true;
     MapFrame map_;
     bool have_map_ = false;
     bool connected_ = false;

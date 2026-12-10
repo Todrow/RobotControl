@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "tuning.h"
+#include "systems/rpi/imu/orientation.h"
 
 // Robot pose in the map frame: x forward-ish, y left, theta counter-clockwise
 // from the +x axis, radians. The map frame is fixed at wherever the robot was
@@ -147,4 +148,5 @@ struct MapSnapshot {
     std::chrono::steady_clock::time_point stamp{}; // last accepted scan
     bool tracking = false;
     uint64_t epoch = 0;
+    std::optional<imu::Heading> imu_at_pose;
 };

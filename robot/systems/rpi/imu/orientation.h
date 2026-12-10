@@ -97,6 +97,16 @@ inline std::optional<Heading> headingAt(const std::vector<Heading>& samples,
 
 class Orientation {
 public:
+    double rotationSince(const std::optional<Heading>& reference, Clock::time_point now) const {
+        if (!reference) return 0;
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (history_.empty()) return 0;
+        const auto& latest = history_.back();
+        if (latest.segment != reference->segment || latest.stamp <= reference->stamp ||
+            now < latest.stamp || now - latest.stamp > kMaxAge) return 0;
+        return latest.radians - reference->radians;
+    }
+
     // The firmware integrates gyroscope readings. G frames have no MCU time,
     // so use reception time and start a fresh segment on a gap or sudden jump.
     bool publishFused(int32_t centidegrees, Clock::time_point stamp) {

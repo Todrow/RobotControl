@@ -54,6 +54,11 @@ int main() {
         scan.points.push_back({2, 0, start});
         scan.points.push_back({static_cast<float>(2*std::cos(last->radians)),
                                static_cast<float>(-2*std::sin(last->radians)), start+120ms});
+        LaserScan safety = scan;
+        appendRotatedSafetyHits(safety, history);
+        check(safety.size() == 3 && safety.points.front().y == 0 &&
+              std::abs(safety.points.back().y - scan.points[1].y) < 1e-5,
+              "safety keeps raw hits and checks the same wall in the latest chassis frame");
         check(compensateScanRotation(scan, history, *first), "whole scan has IMU coverage");
         check(std::abs(scan.points[1].x - 2) < 1e-5 && std::abs(scan.points[1].y) < 1e-5,
               "rotating chassis still sees the same wall in the first ray's frame");
@@ -67,6 +72,16 @@ int main() {
     const auto after = imu::headingAt(restarted, start+420ms);
     check(first && after && first->segment != after->segment &&
           !imu::headingAt(restarted, start+300ms), "reboot breaks measurement continuity");
+
+    check(orientation.rotationSince(after, start+420ms) == 0 &&
+          orientation.rotationSince(first, start+420ms) == 0,
+          "no steering correction across an IMU reset");
+    imu::Orientation live;
+    live.publishFused(0, start);
+    const auto anchor = live.recent(start).back();
+    live.publishFused(900, start+20ms);
+    check(std::abs(live.rotationSince(anchor, start+25ms) - 9*imu::kPi/180) < 1e-6 &&
+          live.rotationSince(anchor, start+500ms) == 0, "fresh steering delta ages out");
 
     // Same simulated gyro bias in both cases. A calibrated stationary field
     // can reduce drift, while a disturbed field must give the gyro-only result.

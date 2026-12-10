@@ -51,6 +51,11 @@ net::IoResult CommandLink::receive(proto::DesiredState& frame, net::Deadline dea
     return running.load() ? net::IoResult::Ok : net::IoResult::Stopped;
 }
 
+void CommandLink::acknowledgeStop(const std::atomic<bool>& running) {
+    net::sendExact(client_.get(), &proto::END_SESSION_ACK, sizeof(proto::END_SESSION_ACK),
+                   net::Clock::now() + std::chrono::milliseconds(100), running);
+}
+
 void CommandLink::disconnect() noexcept {
     client_ = net::Socket();
     peer_.clear();

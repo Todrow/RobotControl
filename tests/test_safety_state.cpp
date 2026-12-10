@@ -40,20 +40,21 @@ int main() {
     LidarOptions lidar;
     lidar.enforce = true;
     const LidarDistances corridor_ranges{1200, 40, 40, 1200, 40, 40};
+    const LidarDistances swept_circle_ranges{1200, 5, 5, 1200, 5, 5};
     LaserScan corridor;
     corridor.points = {{0.02f, 0.155f}, {0.02f, -0.155f}, {1.2f, 0.0f}};
-    chassis.obstacles.update(corridor_ranges, zone, 0, proto::Direction::STOP, now, nullptr, &corridor);
+    chassis.obstacles.update(corridor_ranges, zone, 0, proto::Direction::STOP, now, &swept_circle_ranges, &corridor);
     check(motionClearance(chassis, lidar, forward) == DriveClearance::Clear,
           "side walls outside the swept front do not block straight driving");
     check(motionClearance(chassis, lidar, {proto::Direction::LEFT, .31f}) == DriveClearance::Blocked,
           "those walls can still block a pivot");
-    corridor.points.push_back({0.18f, 0.0f});
-    chassis.obstacles.update(corridor_ranges, zone, 0, proto::Direction::STOP, now, nullptr, &corridor);
+    corridor.points.push_back({0.13f, 0.0f});
+    chassis.obstacles.update(corridor_ranges, zone, 0, proto::Direction::STOP, now, &swept_circle_ranges, &corridor);
     check(motionClearance(chassis, lidar, {proto::Direction::FORWARD, .31f}) == DriveClearance::Blocked,
           "an obstacle in the driving strip blocks crawling too");
     corridor.points.pop_back();
-    chassis.obstacles.update(corridor_ranges, zone, 0, proto::Direction::STOP, now, nullptr, &corridor);
-    chassis.publishSonarMm(85);
+    chassis.obstacles.update(corridor_ranges, zone, 0, proto::Direction::STOP, now, &swept_circle_ranges, &corridor);
+    chassis.publishSonarMm(kSonarStopMm);
     check(motionClearance(chassis, lidar, forward) == DriveClearance::Blocked,
           "fresh ultrasound blocks movement toward a close obstacle");
     check(motionClearance(chassis, lidar, {proto::Direction::BACKWARD, .31f}) == DriveClearance::Clear,
@@ -78,6 +79,26 @@ int main() {
     corner.points = {{.20f, 0}};
     check(!pivotBlocked(corner, sim_hull, 0, 3.1416f, 12),
           "the robot can pivot at a wall that blocks forward travel");
+
+    ObstacleState adjustable;
+    BrakingZone adjusted_zone;
+    adjusted_zone.red_base_mm = 40;
+    RobotFootprint hull;
+    LaserScan wall;
+    wall.points = {{hull.front_m + .060f, 0}};
+    const proto::DriveCommand creep{proto::Direction::FORWARD, .01f};
+    const proto::DriveCommand pivot{proto::Direction::LEFT, .01f};
+    const LidarDistances ring{30, 30, 30, 30, 30, 30};
+    for (uint16_t percent : {100, 200, 50}) {
+        adjustable.setClearancePercent(percent);
+        adjustable.update(corridor_ranges, adjusted_zone, 0, proto::Direction::STOP,
+                          now, &ring, &wall, hull);
+        const auto expected = percent == 200 ? DriveClearance::Blocked : DriveClearance::Clear;
+        check(adjustable.clearance(creep, adjusted_zone, age, 0, now) == expected,
+              "base clearance changes the forward stop distance");
+        check(adjustable.clearance(pivot, adjusted_zone, age, 0, now) == expected,
+              "pivot clearance scales with the same coefficient");
+    }
 
     RobotState measurement;
     measurement.measurement_requested.store(1);

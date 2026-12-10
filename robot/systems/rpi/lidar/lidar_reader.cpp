@@ -13,6 +13,7 @@
 #include "systems/rpi/lidar/lidar_distances.h"
 #include "systems/rpi/lidar/scan.h"
 #include "systems/rpi/lidar/scan_processing.h"
+#include "systems/rpi/lidar/rotation_compensation.h"
 #include "systems/rpi/drive/drive_controller.h"
 
 #ifdef _WIN32
@@ -295,10 +296,18 @@ void runLidarReader(const RobotOptions& options, RobotState& state) {
             if (net::Clock::now() - stamp > std::chrono::milliseconds(options.lidar.max_age_ms))
                 continue;
             converted.scan.stamp = stamp;
+            LaserScan safety_scan;
+            const LaserScan* travel_scan = &converted.scan;
+            const auto headings = state.imu.recent(net::Clock::now());
+            if (!headings.empty()) {
+                safety_scan = converted.scan;
+                appendRotatedSafetyHits(safety_scan, headings);
+                travel_scan = &safety_scan;
+            }
             state.obstacles.update(
                 converted.distances,
                 options.lidar.zone, commanded_mm_s, state.drive_direction.load(), stamp,
-                &converted.turn_distances, &converted.scan, options.lidar.footprint);
+                &converted.turn_distances, travel_scan, options.lidar.footprint);
             // Second, independent product: the full revolution for SLAM. The
             // verdicts above are unaffected by anything that happens to it.
             state.scans.publish(std::move(converted.scan));

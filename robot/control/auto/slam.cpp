@@ -416,6 +416,11 @@ bool Slam::update(const LaserScan& scan, std::optional<imu::Heading> heading, bo
 bool Slam::updateWithImu(const LaserScan& raw, const std::vector<imu::Heading>& history,
                          bool stationary) {
     const auto heading = imu::headingAt(history, raw.stamp);
+    // A turn can continue after STOP. Only hold the pose while measured yaw
+    // also agrees with the stationary assumption.
+    if (stationary && heading && last_heading_ && last_heading_->segment == heading->segment &&
+        std::abs(heading->radians - last_heading_->radians) > 2.0 * imu::kPi / 180.0)
+        stationary = false;
     if (!heading || stationary) return update(raw, heading, stationary);
     LaserScan corrected = raw;
     const bool compensated = compensateScanRotation(corrected, history, *heading);
@@ -518,6 +523,7 @@ void runSlam(const RobotOptions& options, RobotState& state) {
         snapshot->match_score = tracking ? slam.matchScore() : 0.0f;
         snapshot->tracking = tracking;
         snapshot->epoch = epoch;
+        snapshot->imu_at_pose = slam.acceptedHeading();
         snapshot->stamp = accepted_stamp;
         state.map.publish(std::move(snapshot));
     }

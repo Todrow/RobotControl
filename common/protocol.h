@@ -58,6 +58,10 @@ enum class Direction : uint8_t {
 // Highest valid enumerator; receivers validate incoming bytes against it.
 constexpr Direction DIRECTION_MAX = Direction::BACKWARD_LEFT;
 
+// Session control marker, never forwarded to the drive.
+constexpr uint8_t END_SESSION_ACK = 0xff;
+constexpr Direction END_SESSION = static_cast<Direction>(0xff);
+
 struct DriveCommand {
     Direction direction;
     float speed;  // 0.0 .. 1.0

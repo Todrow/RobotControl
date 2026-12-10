@@ -35,6 +35,7 @@ public:
 
     const Pose2D& pose() const noexcept { return pose_; }
     const OccupancyGrid& grid() const noexcept { return grid_; }
+    std::optional<imu::Heading> acceptedHeading() const noexcept { return last_heading_; }
     float matchScore() const noexcept { return score_; }
     bool started() const noexcept { return started_; }
 

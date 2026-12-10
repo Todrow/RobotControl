@@ -24,10 +24,24 @@ void ConnectionManager::start(const QString& host, uint16_t command_port, uint16
     thread_ = std::thread(&ConnectionManager::loop, this);
 }
 
-void ConnectionManager::stop() {
+bool ConnectionManager::stop() {
+    bool acknowledged = true;
     const bool was_running = running_.exchange(false);
-    if (thread_.joinable()) thread_.join();
     sender_.stop();
+    if (was_running) {
+        proto::DesiredState end{};
+        end.drive_cmd.direction = proto::END_SESSION;
+        const auto stopSession = [&] {
+            uint8_t ack = 0;
+            return command_conn_.sendAll(&end, sizeof(end)) == TcpConnection::Result::Ok &&
+                   command_conn_.recvAll(&ack, sizeof(ack)) == TcpConnection::Result::Ok &&
+                   ack == proto::END_SESSION_ACK;
+        };
+        acknowledged = stopSession();
+        if (thread_.joinable()) thread_.join();
+        if (!acknowledged && command_conn_.connectTo(host_, command_port_, kConnectTimeoutMs))
+            acknowledged = stopSession();
+    }
     telemetry_rx_.stop();
     command_conn_.close();
     telemetry_conn_.close();
@@ -38,6 +52,7 @@ void ConnectionManager::stop() {
         emit commandStatusChanged(false);
         emit telemetryStatusChanged(false);
     }
+    return acknowledged;
 }
 
 void ConnectionManager::muteCommands(bool mute) {

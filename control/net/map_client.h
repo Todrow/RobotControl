@@ -15,6 +15,7 @@
 // the grid origin at its centre -- the same layout the robot sends.
 struct MapFrame {
     std::vector<uint8_t> cells;
+    mapproto::StopZones zones{};
     int size = 0;
     float resolution = 0.05f;
     float pose_x = 0.0f;
@@ -51,6 +52,7 @@ public:
 
     // Starts are one-shot. An explicitly requested cancellation may be retried.
     void requestStop();
+    void setClearancePercent(int percent) { clearance_percent_.store(percent); }
     void requestInspection(uint16_t distance_cm);
 
     // Request a point in map-frame metres, valid for the current connection.
@@ -86,6 +88,8 @@ private:
     std::mutex mtx_;
     std::string host_;
     uint16_t port_ = 0;
+    std::atomic<uint16_t> clearance_percent_{100};
+    uint16_t sent_percent_ = 0; // network thread only
     bool stop_pending_ = false;
     bool goal_pending_ = false;
     bool reset_pending_ = false;

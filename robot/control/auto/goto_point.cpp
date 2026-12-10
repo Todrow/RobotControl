@@ -63,7 +63,7 @@ bool GotoPoint::planPath(const MapSnapshot& snapshot) {
     return true;
 }
 
-proto::DriveCommand GotoPoint::step(const MapSnapshot& snapshot) {
+proto::DriveCommand GotoPoint::step(const MapSnapshot& snapshot, const Pose2D& steering_pose) {
     if (!have_target_ || arrived_ || unreachable_) return stop();
 
     if (snapshot.match_score < min_match_score_) {
@@ -99,7 +99,7 @@ proto::DriveCommand GotoPoint::step(const MapSnapshot& snapshot) {
         }
     }
 
-    const proto::DriveCommand command = follower_.step(snapshot.pose, options_);
+    const proto::DriveCommand command = follower_.step(steering_pose, options_);
     if (follower_.arrived()) {
         arrived_ = true;
         follower_.clear();

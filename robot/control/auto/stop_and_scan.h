@@ -42,6 +42,7 @@ inline constexpr bool kStopAndScan = tuning::autonomy::stop_and_scan;
 
 class StopAndScan {
 public:
+    explicit StopAndScan(bool enabled = kStopAndScan) : enabled_(enabled) {}
     using Clock = std::chrono::steady_clock;
 
     // How long one burst of motion may last, per kind of motion.
@@ -107,6 +108,7 @@ public:
     void reset() noexcept;
 
 private:
+    const bool enabled_;
     enum class Phase { Driving, Settling };
 
     // How long the burst in progress is allowed to last, given what the planner

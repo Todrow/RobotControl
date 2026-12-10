@@ -6,23 +6,6 @@ using namespace robot_imu;
 void check(bool ok, const char* message) {
     if (!ok) { std::fprintf(stderr, "FAIL: %s\n", message); std::exit(1); }
 }
-<<<<<<< HEAD
-int main() {
-    HeadingFilter heading;
-    for (int i = 0; i < 2000; ++i)
-        heading.predict({0, 0, 18}, {0, 0, 1}, .02f);
-    check(std::fabs(heading.heading - 720) < .1f, "heading stays continuous across two turns");
-    const float before = heading.heading;
-    heading.predict({0, 0, 100}, {0, 0, 1}, 2);
-    check(heading.heading == before, "long sensor gap cannot be integrated");
-
-    HeadingFilter tilted;
-    const Vec3 gravity{0, .5f, .8660254f};
-    tilted.predict({0, 5, 8.660254f}, gravity, .02f);
-    check(std::fabs(tilted.rate - 10) < .01f, "gyro rotation projected using gravity");
-    tilted.predict({0, 5, 8.660254f}, {1, .5f, .8660254f}, .02f);
-    check(std::fabs(tilted.rate - 8.660254f) < .01f, "fall back to gyro Z during acceleration");
-=======
 Vec3 field(float heading) {
     return {.3f*std::cos(heading/kRadToDeg), -.3f*std::sin(heading/kRadToDeg), .35f};
 }
@@ -86,7 +69,6 @@ int main() {
           std::fabs(corrected.z-1500) < .01f, "offset and per-axis scale recovered");
     result.scale.x = NAN;
     check(!result.valid(), "corrupted NVS calibration rejected");
->>>>>>> 83e0f508e420d5c74ee1934e438311970873de7f
 
     YawControl control;
     control.command(50,50);
@@ -101,9 +83,5 @@ int main() {
     check(control.correction == 0, "direction reversal clears stale feedback");
     control.update(2,1);
     check(control.correction == 0, "sensor gap clears feedback");
-<<<<<<< HEAD
-    std::puts("MPU relative heading and yaw control OK");
-=======
     std::puts("heading fusion, calibration and yaw control OK");
->>>>>>> 83e0f508e420d5c74ee1934e438311970873de7f
 }

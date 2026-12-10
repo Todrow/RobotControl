@@ -46,21 +46,21 @@ def exact(s, size):
 
 def read_map(s):
     kind, size = struct.unpack("<HI", exact(s, 6))
-    assert kind == 1 and 38 <= size <= 600000
+    assert kind == 1 and 66 <= size <= 2200000
     payload = exact(s, size)
     x, y, theta, score, resolution, cells, runs, mode, goal, gx, gy, path = struct.unpack_from("<fffffHIBBffH", payload)
     assert all(map(math.isfinite, (x, y, theta, score)))
-    assert size == 38 + runs * 3 + path * 8
-    assert abs(resolution-.1) < .001 and cells == 400
-    decoded = sum(struct.unpack_from("<BH", payload, 38+i*3)[1] for i in range(runs))
+    assert size == 66 + runs * 3 + path * 8
+    assert resolution > 0 and 0 < cells <= 2048
+    decoded = sum(struct.unpack_from("<BH", payload, 66+i*3)[1] for i in range(runs))
     assert decoded == cells*cells
-    return x, y, theta, score, mode
+    return x, y, theta, score, mode, struct.unpack_from("<7f", payload, 38)
 
 
 class Commands:
-    def __init__(self, port):
+    def __init__(self, port, wanted=(0, 0.)):
         self.socket = connect(port)
-        self.wanted = (0, 0.)
+        self.wanted = wanted
         self.running = True
         self.thread = threading.Thread(target=self.run)
         self.thread.start()
@@ -107,7 +107,10 @@ def main(executable):
             try:
                 command = Commands(cp)
                 with contextlib.closing(connect(mp)) as maps:
-                    until_map(maps, lambda m: m[3] > .5)
+                    first = until_map(maps, lambda m: m[3] > .5 and m[5][3] > 0)
+                    maps.sendall(struct.pack("<HIH", 7, 2, 200))
+                    until_map(maps, lambda m: math.isclose(m[5][3], 2 * first[5][3], rel_tol=.001))
+                    maps.sendall(struct.pack("<HIH", 7, 2, 100))
                     # A read-only/STOP-only session is not a driving session.
                     # Losing it must never initiate autonomous return motion.
                     command.close()
@@ -136,8 +139,6 @@ def main(executable):
                     time.sleep(.10)
                     maps.sendall(request[3:])
                     until_map(maps, lambda m: m[4] == 1)
-                    command.close()
-                    command = None
                     farthest = returned[0]
                     deadline = time.monotonic()+60
                     while time.monotonic() < deadline:
@@ -150,6 +151,29 @@ def main(executable):
                     assert .51 < farthest-returned[0] < .76, (farthest, returned)
                     assert math.hypot(m[0]-returned[0], m[1]-returned[1]) < .15, m
                     print("Inspection drives out, measures, turns and returns: max x=%.3f, end=(%.3f, %.3f)" % (farthest, m[0], m[1]))
+                    # Drive, interrupt a return, then explicitly disconnect after driving again.
+                    command.wanted = (1, .5)
+                    until_map(maps, lambda m: math.hypot(m[0]-returned[0], m[1]-returned[1]) > .45)
+                    command.close()
+                    until_map(maps, lambda m: m[4] == 3)
+                    command = Commands(cp, (1, .5))  # key held across reconnect
+                    stopped = until_map(maps, lambda m: m[4] == 0)
+                    for _ in range(3):
+                        stable = read_map(maps)
+                        assert stable[4] == 0 and math.dist(stopped[:2], stable[:2]) < .10
+                    command.wanted = (0, 0.)
+                    read_map(maps)
+                    command.wanted = (2, .5)
+                    until_map(maps, lambda m: math.dist(m[:2], stopped[:2]) > .20)
+                    command.silence()
+                    command.socket.sendall(struct.pack("<B3xfff", 255, 0., 0., 0.))
+                    assert exact(command.socket, 1) == bytes([255])
+                    command.close()
+                    command = None
+                    stopped = read_map(maps)
+                    for _ in range(4):
+                        stable = read_map(maps)
+                        assert stable[4] == 0 and math.dist(stopped[:2], stable[:2]) < .10
                     # NaN goal must be rejected before float-to-grid conversion.
                     maps.sendall(struct.pack("<HIff", 3, 8, float("nan"), 0.))
                     try:

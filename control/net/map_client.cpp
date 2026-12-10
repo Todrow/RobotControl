@@ -128,6 +128,16 @@ void MapClient::sendPendingRequests() {
     // beside it belongs to the map about to be discarded.
     if (!sendReset()) return;
     if (!sendStop()) return;
+    const auto percent = clearance_percent_.load();
+    if (percent != sent_percent_) {
+        const mapproto::FrameHeader header{mapproto::MSG_CLEARANCE, sizeof(percent)};
+        if (conn_.sendAll(&header, sizeof(header)) != TcpConnection::Result::Ok ||
+            conn_.sendAll(&percent, sizeof(percent)) != TcpConnection::Result::Ok) {
+            conn_.close();
+            return;
+        }
+        sent_percent_ = percent;
+    }
     if (!sendInspection()) return;
     if (!sendMeasurement()) return;
     sendGoal();
@@ -184,6 +194,7 @@ bool MapClient::readFrame() {
     }
 
     if (!mapproto::decodeRuns(runs, expected_cells, view.cells)) return false;
+    view.zones = map.zones;
     view.size = map.cells;
     view.resolution = map.resolution;
     view.pose_x = map.pose_x;
@@ -227,6 +238,7 @@ void MapClient::loop() {
             }
             if (host.empty() || port == 0) continue;
             if (conn_.connectTo(host, port, kConnectTimeoutMs)) {
+                sent_percent_ = 0;
                 connected_.store(true);
                 emit statusChanged(true);
             }

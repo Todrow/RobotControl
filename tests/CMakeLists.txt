@@ -17,11 +17,8 @@ robot_test(test_drive_gate)
 robot_test(test_heading_filter)
 robot_test(test_esp32_imu)
 target_include_directories(test_esp32_imu PRIVATE esp32_fakes)
-<<<<<<< HEAD
 target_compile_definitions(test_esp32_imu PRIVATE
     ROBOT_ENABLE_MPU ROBOT_ENABLE_LIGHT ROBOT_ENABLE_GYRO_STEERING)
-=======
->>>>>>> 83e0f508e420d5c74ee1934e438311970873de7f
 robot_test(test_obstacle_check)
 robot_test(test_lidar_processing)
 robot_test(test_safety_state)

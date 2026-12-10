@@ -3,17 +3,11 @@
 #include <cstdint>
 
 namespace robot_imu {
-<<<<<<< HEAD
-struct Vec3 { float x, y, z; };
-inline float norm(Vec3 v) { return std::sqrt(v.x*v.x + v.y*v.y + v.z*v.z); }
-inline float clamp(float x, float lo, float hi) { return x < lo ? lo : (x > hi ? hi : x); }
-=======
 constexpr float kRadToDeg = 57.2957795131f;
 struct Vec3 { float x, y, z; };
 inline float norm(Vec3 v) { return std::sqrt(v.x*v.x + v.y*v.y + v.z*v.z); }
 inline float clamp(float x, float lo, float hi) { return x < lo ? lo : (x > hi ? hi : x); }
 inline float wrap(float deg) { return std::remainder(deg, 360.0f); }
->>>>>>> 83e0f508e420d5c74ee1934e438311970873de7f
 
 // Signed 1-based sensor axes -> robot axes: X forward, Y left, Z up.
 inline Vec3 axes(Vec3 v, const int (&map)[3]) {
@@ -23,23 +17,6 @@ inline Vec3 axes(Vec3 v, const int (&map)[3]) {
     return {out[0], out[1], out[2]};
 }
 
-<<<<<<< HEAD
-class HeadingFilter {
-public:
-    // Use gravity for the yaw-rate projection when the acceleration is near 1g.
-    void predict(Vec3 gyro, Vec3 accel, float dt) {
-        const float g = norm(accel);
-        rate = gyro.z;
-        if (g > .85f && g < 1.15f && accel.z > .7f) {
-            const float roll = std::atan2(accel.y, accel.z);
-            const float pitch = std::atan2(-accel.x, std::hypot(accel.y, accel.z));
-            rate = (gyro.y * std::sin(roll) + gyro.z * std::cos(roll)) / std::cos(pitch);
-        }
-        if (dt > 0 && dt <= .1f && std::isfinite(rate)) heading += rate * dt;
-    }
-    float heading = 0; // continuous, never wrapped: UART/SLAM uses differences
-    float rate = 0;
-=======
 struct MagCalibration {
     uint32_t version = 1;
     Vec3 offset{0,0,0};                 // raw QMC counts, before axis mapping
@@ -124,7 +101,6 @@ public:
 private:
     bool tiltValid_ = false, referenced_ = false;
     float roll_ = 0, pitch_ = 0, offset_ = 0, referenceField_ = 0;
->>>>>>> 83e0f508e420d5c74ee1934e438311970873de7f
 };
 
 class YawControl {

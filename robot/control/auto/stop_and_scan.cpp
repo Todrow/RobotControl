@@ -29,7 +29,7 @@ void StopAndScan::reset() noexcept {
 
 proto::DriveCommand StopAndScan::gate(Clock::time_point now, const proto::DriveCommand& wanted,
                                       const std::shared_ptr<const MapSnapshot>& snapshot) {
-    if (!kStopAndScan) return wanted;
+    if (!enabled_) return wanted;
 
     if (phase_ == Phase::Settling) {
         // Count the revolutions SLAM accepted while the robot stood here. A

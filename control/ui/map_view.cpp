@@ -96,7 +96,7 @@ MapView::Placement MapView::placement() const {
     // Keep the robot centred and show a fixed span of metres, so the scale on
     // screen never changes under the operator as the map grows.
     const float pixels_per_metre =
-        static_cast<float>(std::min(at.canvas.width(), at.canvas.height())) / kViewMetres;
+        static_cast<float>(std::min(at.canvas.width(), at.canvas.height())) / (compact_ ? 2.4f : kViewMetres);
     at.cell_pixels = pixels_per_metre * map_.resolution;
     at.span = static_cast<float>(map_.size) * at.cell_pixels;
 
@@ -131,6 +131,7 @@ bool MapView::widgetToWorld(const Placement& at, const QPointF& point, float& x,
 
 void MapView::mousePressEvent(QMouseEvent* event) {
     emit clicked();
+    if (compact_) return;
 
     if (event->button() == Qt::RightButton) {
         clearPendingGoal();
@@ -154,13 +155,13 @@ void MapView::paintEvent(QPaintEvent*) {
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing);
 
-    painter.fillRect(rect(), kVeil);
+    painter.fillRect(rect(), compact_ ? QColor(20, 23, 29, 240) : kVeil);
 
     // Top RIGHT, not top left: at full size the connect bar sits over the top
     // left corner, and a caption underneath it would be unreadable.
     painter.setPen(QColor(190, 190, 200));
     painter.drawText(QRect(kPadding, 4, width() - 2 * kPadding, kTitleHeight - 2),
-                     Qt::AlignRight, modeCaption(map_.mode));
+                     Qt::AlignRight, compact_ ? QStringLiteral("Мини-карта") : modeCaption(map_.mode));
 
     if (!connected_ || !have_map_) {
         painter.setPen(QColor(150, 150, 160));
@@ -222,9 +223,27 @@ void MapView::paintEvent(QPaintEvent*) {
     // and heading is what tells the operator whether it is about to turn away.
     const QPointF here = at.canvas.center();
     const float heading = -map_.pose_theta;  // screen y runs the other way
+    if (compact_ && map_.zones.turn_radius_m > 0) {
+        const auto& z = map_.zones;
+        const float px = at.cell_pixels / map_.resolution;
+        painter.save();
+        painter.translate(here);
+        painter.rotate(qRadiansToDegrees(heading));
+        const QRectF swept(-(z.back_m + z.back_brake_m + z.margin_m) * px,
+                           -(z.half_width_m + z.margin_m) * px,
+                           (z.front_m + z.back_m + z.front_brake_m + z.back_brake_m + 2*z.margin_m) * px,
+                           2*(z.half_width_m + z.margin_m) * px);
+        painter.setBrush(QColor(246, 94, 86, 45));
+        painter.setPen(QPen(QColor(255, 108, 95), 1.5));
+        painter.drawRoundedRect(swept, z.margin_m * px, z.margin_m * px);
+        painter.setBrush(Qt::NoBrush);
+        painter.setPen(QPen(QColor(248, 194, 79), 1.5, Qt::DashLine));
+        painter.drawEllipse(QPointF(), z.turn_radius_m * px, z.turn_radius_m * px);
+        painter.restore();
+    }
     QPainterPath robot;
-    const float nose = 11.0f;
-    const float tail = 7.0f;
+    const float nose = compact_ ? 5.0f : 11.0f;
+    const float tail = compact_ ? 3.5f : 7.0f;
     robot.moveTo(here.x() + nose * std::cos(heading), here.y() + nose * std::sin(heading));
     robot.lineTo(here.x() + tail * std::cos(heading + 2.4f),
                  here.y() + tail * std::sin(heading + 2.4f));
@@ -237,10 +256,15 @@ void MapView::paintEvent(QPaintEvent*) {
     // A low score means SLAM has lost track: the map may be wrong from here on,
     // and the operator needs to know that before believing what they see -- or
     // before tapping a point on it.
+    if (compact_) {
+        painter.setPen(QColor(225, 228, 230));
+        painter.drawText(rect().adjusted(3, 0, -3, -3), Qt::AlignBottom | Qt::AlignHCenter,
+            map_.zones.turn_radius_m > 0 ? QStringLiteral("━ ход    ┄ поворот") : QStringLiteral("Нет зон лидара"));
+    }
     if (map_.match_score < 0.30f) {
         painter.setPen(QColor(255, 120, 120));
         painter.drawText(QRect(kPadding, 4, width() - 2 * kPadding, kTitleHeight - 2),
-                         Qt::AlignHCenter,
+                         Qt::AlignLeft,
                          QStringLiteral("Положение потеряно (%1)").arg(map_.match_score, 0, 'f', 2));
     }
 }

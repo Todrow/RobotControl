@@ -30,7 +30,8 @@ void printUsage(const char* executable) {
         "  --drive-uart          Enable Linux UART wheel commands to ESP32\n"
         "  --drive-uart-device P UART device (default %s)\n"
         "  --drive-uart-baud N   9600|19200|38400|57600|115200|230400 (default %d)\n"
-        "  --imu-uart            Read optional raw IMU or fused ESP32 heading over drive UART\n",
+        "  --imu-uart            Read IMU over drive UART (default with --drive-uart)\n"
+        "  --no-imu-uart         Ignore UART heading data\n",
         executable,
         defaults.command_port,
         defaults.telemetry_port,
@@ -137,9 +138,11 @@ static bool integerOption(const std::string& name, const std::string& value, int
 
 bool parseOptions(int argc, char* argv[], RobotOptions& options) {
     bool radius_set = false;
+    bool imu_disabled = false;
     for (int i = 1; i < argc; ++i) {
         const std::string name = argv[i];
         if (name == "--simulate-light") { options.simulate_light = true; continue; }
+        if (name == "--no-imu-uart") { imu_disabled = true; continue; }
         if (name == "--imu-uart") { options.drive_uart.imu_telemetry = true; continue; }
         if (name == "--lidar-mirror") { options.lidar.mirror_angle = true; continue; }
         if (name == "--drive-uart") {
@@ -346,6 +349,7 @@ bool parseOptions(int argc, char* argv[], RobotOptions& options) {
     }
     options.autonomy.robot_radius_m = std::max(radius_set ? options.autonomy.robot_radius_m : 0.0f,
         options.lidar.footprint.radiusM());
+    if (options.drive_uart.enabled) options.drive_uart.imu_telemetry = !imu_disabled;
     auto& zone = options.lidar.zone;
     if (options.drive_uart.enabled)
         options.slam.max_translation_speed_mps =

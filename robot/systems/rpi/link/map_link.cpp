@@ -70,11 +70,12 @@ std::vector<mapproto::PathPoint> thin(const std::vector<WorldPoint>& path) {
 }
 
 std::vector<uint8_t> buildFrame(const MapSnapshot& snapshot, ControlMode mode,
-                                const AutonomyPlan& plan) {
+                                const AutonomyPlan& plan, const mapproto::StopZones& zones) {
     const std::vector<mapproto::CellRun> runs = mapproto::encodeRuns(flatten(snapshot.grid));
     const std::vector<mapproto::PathPoint> path = thin(plan.path);
 
     mapproto::MapHeader header{};
+    header.zones = zones;
     header.pose_x = snapshot.pose.x;
     header.pose_y = snapshot.pose.y;
     header.pose_theta = snapshot.pose.theta;
@@ -113,6 +114,15 @@ std::vector<uint8_t> buildFrame(const MapSnapshot& snapshot, ControlMode mode,
 // connection has to come down -- there is no resynchronisation in a stream with
 // no message boundaries beyond the lengths themselves.
 bool handleRequest(net::Socket& client, const mapproto::FrameHeader& header, RobotState& state) {
+    if (header.type == mapproto::MSG_CLEARANCE && header.length == sizeof(uint16_t)) {
+        uint16_t percent = 0;
+        if (net::recvExact(client.get(), &percent, sizeof(percent), net::Clock::now() +
+                           std::chrono::seconds(1), state.running) != net::IoResult::Ok) return false;
+        if (percent < mapproto::MIN_CLEARANCE_PERCENT || percent > mapproto::MAX_CLEARANCE_PERCENT)
+            return false;
+        state.obstacles.setClearancePercent(percent);
+        return true;
+    }
     if (header.type == mapproto::MSG_INSPECT && header.length == sizeof(uint16_t)) {
         uint16_t cm = 0;
         if (net::recvExact(client.get(), &cm, sizeof(cm),
@@ -245,7 +255,9 @@ void runMapLink(const RobotOptions& options, RobotState& state) {
             const auto snapshot = state.map.snapshot();
             if (!snapshot) continue;  // SLAM has not produced a map yet.
             const std::vector<uint8_t> bytes =
-                buildFrame(*snapshot, state.mode.load(), state.plan.get());
+                buildFrame(*snapshot, state.mode.load(), state.plan.get(), options.lidar.enforce ?
+                    state.obstacles.stopZones(options.lidar.footprint, options.lidar.zone,
+                        std::chrono::milliseconds(options.lidar.max_age_ms)) : mapproto::StopZones{});
             const auto sent =
                 net::sendExact(client.get(), bytes.data(), bytes.size(),
                                net::Clock::now() + std::chrono::seconds(2), state.running);
