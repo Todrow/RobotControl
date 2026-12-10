@@ -199,12 +199,12 @@ void MainWindow::buildConnectBar() {
         dialog->show();
     });
 
-    // Marker highlighting in the video: yellow boxes around white tape, magenta
-    // boxes around yellow squares. Done on this laptop only.
+    // Marker highlighting in the video: magenta boxes around bright yellow
+    // objects on a white background. Done on this laptop only.
     tape_button_ = new QPushButton(QStringLiteral("Marks"), bar_);
     tape_button_->setCheckable(true);
     tape_button_->setChecked(video_.tapeDetection());
-    tape_button_->setToolTip(QStringLiteral("Highlight white tape (yellow) and yellow squares (magenta)"));
+    tape_button_->setToolTip(QStringLiteral("Highlight bright yellow objects on white (magenta box)"));
     connect(tape_button_, &QPushButton::toggled, this, [this](bool on) {
         video_.setTapeDetection(on);
         video_widget_->setFocus();  // keep the keys driving the robot

@@ -1,5 +1,5 @@
-// Marker detector on synthetic frames: dark maze, white strips with black
-// marker text, yellow squares.
+// Marker detector on synthetic frames: dark maze, bright yellow objects on white
+// (the default target), and white strips with black marker text (opt-in).
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -70,10 +70,17 @@ void tapeWithText(Frame& f, int x, int y, int w, int h) {
 
 bool close(int a, int b, int tol) { return std::abs(a - b) <= tol; }
 
+// White-tape highlighting is off by default; the tape tests switch it on.
+vision::TapeDetectorOptions tapeOn() {
+    vision::TapeDetectorOptions options;
+    options.detect_tape = true;
+    return options;
+}
+
 void singleTape() {
     Frame f(640, 360);
     tapeWithText(f, 100, 150, 220, 50);
-    vision::TapeDetector d;
+    vision::TapeDetector d(tapeOn());
     const auto& boxes = d.detectBgrx(f.px.data(), f.w, f.h, f.stride);
     CHECK(boxes.size() == 1);
     if (boxes.size() == 1) {
@@ -88,7 +95,7 @@ void textCutsStrip() {
     Frame f(640, 360);
     f.rect(100, 100, 300, 40, 230);
     f.rect(240, 100, 6, 40, 10);  // a stroke across the whole strip
-    vision::TapeDetector d;
+    vision::TapeDetector d(tapeOn());
     CHECK(d.detectBgrx(f.px.data(), f.w, f.h, f.stride).size() == 1);
 }
 
@@ -96,20 +103,20 @@ void twoTapes() {
     Frame f(640, 360);
     tapeWithText(f, 40, 40, 160, 40);
     tapeWithText(f, 380, 250, 200, 60);
-    vision::TapeDetector d;
+    vision::TapeDetector d(tapeOn());
     CHECK(d.detectBgrx(f.px.data(), f.w, f.h, f.stride).size() == 2);
 }
 
 void darkFrame() {
     Frame f(640, 360);
-    vision::TapeDetector d;
+    vision::TapeDetector d(tapeOn());
     CHECK(d.detectBgrx(f.px.data(), f.w, f.h, f.stride).empty());
 }
 
 void smallGlare() {
     Frame f(640, 360);
     f.rect(300, 200, 4, 4, 255);
-    vision::TapeDetector d;
+    vision::TapeDetector d(tapeOn());
     CHECK(d.detectBgrx(f.px.data(), f.w, f.h, f.stride).empty());
 }
 
@@ -120,14 +127,14 @@ void smallBall() {
     for (int y = 0; y < f.h; ++y)
         for (int x = 0; x < f.w; ++x)
             if ((x - 640) * (x - 640) + (y - 360) * (y - 360) <= 20 * 20) f.set(x, y, 255);
-    vision::TapeDetector d;
+    vision::TapeDetector d(tapeOn());
     CHECK(d.detectBgrx(f.px.data(), f.w, f.h, f.stride).size() == 1);
 }
 
 void overexposed() {
     Frame f(640, 360);
     f.rect(0, 0, 640, 360, 250);
-    vision::TapeDetector d;
+    vision::TapeDetector d(tapeOn());
     CHECK(d.detectBgrx(f.px.data(), f.w, f.h, f.stride).empty());
 }
 
@@ -140,14 +147,14 @@ void rotatedStrip() {
             const float u = dx * c + dy * s, v = -dx * s + dy * c;
             if (std::fabs(u) < 110 && std::fabs(v) < 18) f.set(x, y, 220);
         }
-    vision::TapeDetector d;
+    vision::TapeDetector d(tapeOn());
     CHECK(d.detectBgrx(f.px.data(), f.w, f.h, f.stride).size() == 1);
 }
 
 void edgeAndPaddedStride() {
     Frame f(320, 180, 64);  // the reduced-quality stream, padded rows
     f.rect(0, 120, 90, 30, 235);  // strip cut off by the left frame edge
-    vision::TapeDetector d;
+    vision::TapeDetector d(tapeOn());
     const auto& boxes = d.detectBgrx(f.px.data(), f.w, f.h, f.stride);
     CHECK(boxes.size() == 1);
     if (!boxes.empty()) CHECK(boxes[0].x == 0);
@@ -157,15 +164,26 @@ void grayInput() {
     std::vector<uint8_t> g(640 * 360, 30);
     for (int y = 50; y < 90; ++y)
         for (int x = 50; x < 250; ++x) g[static_cast<size_t>(y) * 640 + x] = 220;
-    vision::TapeDetector d;
+    vision::TapeDetector d(tapeOn());
     CHECK(d.detectGray(g.data(), 640, 360, 640).size() == 1);
 }
 
-void yellowSquare() {
+constexpr uint8_t Y_R = 240, Y_G = 210, Y_B = 35;  // bright yellow
+
+void tapeOffByDefault() {
     Frame f(640, 360);
-    f.rectRgb(300, 120, 70, 70, 235, 205, 30);
+    tapeWithText(f, 100, 150, 220, 50);
     vision::TapeDetector d;
-    CHECK(d.detectBgrx(f.px.data(), f.w, f.h, f.stride).empty());  // not white tape
+    CHECK(d.detectBgrx(f.px.data(), f.w, f.h, f.stride).empty());
+    CHECK(d.yellowBoxes().empty());
+}
+
+void yellowOnWhiteSheet() {
+    Frame f(640, 360);
+    f.rect(240, 80, 200, 170, 230);                 // white sheet
+    f.rectRgb(300, 120, 70, 70, Y_R, Y_G, Y_B);
+    vision::TapeDetector d;
+    CHECK(d.detectBgrx(f.px.data(), f.w, f.h, f.stride).empty());  // no tape boxes
     CHECK(d.yellowBoxes().size() == 1);
     if (d.yellowBoxes().size() == 1) {
         CHECK(close(d.yellowBoxes()[0].x, 300, 6));
@@ -173,52 +191,84 @@ void yellowSquare() {
     }
 }
 
-void dimYellowSquare() {  // ochre under poor light
+void yellowOnWhiteTape() {  // a small yellow square stuck on a tape strip
     Frame f(640, 360);
-    f.rectRgb(100, 100, 60, 60, 125, 105, 20);
+    f.rect(100, 150, 320, 64, 225);
+    f.rectRgb(240, 162, 40, 40, Y_R, Y_G, Y_B);
     vision::TapeDetector d;
     d.detectBgrx(f.px.data(), f.w, f.h, f.stride);
     CHECK(d.yellowBoxes().size() == 1);
 }
 
-void rotatedYellowSquare() {
+void yellowOnBlackIgnored() {
     Frame f(640, 360);
+    f.rectRgb(300, 120, 70, 70, Y_R, Y_G, Y_B);     // straight on the maze wall
+    vision::TapeDetector d;
+    d.detectBgrx(f.px.data(), f.w, f.h, f.stride);
+    CHECK(d.yellowBoxes().empty());
+}
+
+void dullOrPaleYellowIgnored() {
+    Frame f(640, 360);
+    f.rect(60, 60, 520, 240, 230);
+    f.rectRgb(120, 120, 60, 60, 125, 105, 20);      // ochre, dark
+    f.rectRgb(300, 120, 60, 60, 240, 235, 170);     // pale cream
+    vision::TapeDetector d;
+    d.detectBgrx(f.px.data(), f.w, f.h, f.stride);
+    CHECK(d.yellowBoxes().empty());
+}
+
+void rotatedYellowOnWhite() {
+    Frame f(640, 360);
+    f.rect(200, 60, 240, 240, 232);
     const float a = 30.0f * 3.14159265f / 180.0f, c = std::cos(a), s = std::sin(a);
     for (int y = 0; y < f.h; ++y)
         for (int x = 0; x < f.w; ++x) {
             const float dx = x - 320.0f, dy = y - 180.0f;
             if (std::fabs(dx * c + dy * s) < 35 && std::fabs(-dx * s + dy * c) < 35)
-                f.setRgb(x, y, 240, 220, 40);
+                f.setRgb(x, y, Y_R, Y_G, Y_B);
         }
     vision::TapeDetector d;
     d.detectBgrx(f.px.data(), f.w, f.h, f.stride);
     CHECK(d.yellowBoxes().size() == 1);
 }
 
-void notYellowSquares() {
+void otherColoursOnWhiteIgnored() {
     Frame f(640, 360);
-    f.rectRgb(40, 40, 300, 25, 235, 205, 30);    // long yellow strip: not a square
-    f.rectRgb(400, 200, 60, 60, 220, 40, 30);    // red square
-    f.rectRgb(500, 60, 60, 60, 40, 200, 60);     // green square
-    f.rectRgb(100, 250, 60, 60, 60, 80, 220);    // blue square
+    f.rect(20, 20, 600, 320, 230);
+    f.rectRgb(40, 40, 300, 25, Y_R, Y_G, Y_B);      // long yellow strip: not an object
+    f.rectRgb(400, 200, 60, 60, 220, 40, 30);       // red
+    f.rectRgb(500, 60, 60, 60, 40, 200, 60);        // green
+    f.rectRgb(100, 230, 60, 60, 60, 80, 220);       // blue
     vision::TapeDetector d;
-    CHECK(d.detectBgrx(f.px.data(), f.w, f.h, f.stride).empty());
+    d.detectBgrx(f.px.data(), f.w, f.h, f.stride);
     CHECK(d.yellowBoxes().empty());
 }
 
-void tapeAndSquareTogether() {
+void twoYellowOnWhite() {
     Frame f(640, 360);
-    tapeWithText(f, 40, 60, 220, 45);
-    f.rectRgb(420, 200, 70, 70, 235, 205, 30);
-    f.rectRgb(520, 200, 70, 70, 235, 205, 30);  // second square nearby stays separate
+    f.rect(380, 160, 240, 150, 230);
+    f.rectRgb(410, 200, 70, 70, Y_R, Y_G, Y_B);
+    f.rectRgb(520, 200, 70, 70, Y_R, Y_G, Y_B);     // close by, stays separate
     vision::TapeDetector d;
-    CHECK(d.detectBgrx(f.px.data(), f.w, f.h, f.stride).size() == 1);
+    d.detectBgrx(f.px.data(), f.w, f.h, f.stride);
     CHECK(d.yellowBoxes().size() == 2);
+}
+
+void backgroundCheckCanBeOff() {
+    Frame f(640, 360);
+    f.rectRgb(300, 120, 70, 70, Y_R, Y_G, Y_B);
+    vision::TapeDetectorOptions options;
+    options.require_white_background = false;
+    vision::TapeDetector d(options);
+    d.detectBgrx(f.px.data(), f.w, f.h, f.stride);
+    CHECK(d.yellowBoxes().size() == 1);
 }
 
 void yellowOff() {
     Frame f(640, 360);
-    f.rectRgb(300, 120, 70, 70, 235, 205, 30);
+    f.rect(240, 80, 200, 170, 230);
+    f.rectRgb(300, 120, 70, 70, Y_R, Y_G, Y_B);
     vision::TapeDetectorOptions options;
     options.detect_yellow = false;
     vision::TapeDetector d(options);
@@ -256,11 +306,15 @@ int main() {
     rotatedStrip();
     edgeAndPaddedStride();
     grayInput();
-    yellowSquare();
-    dimYellowSquare();
-    rotatedYellowSquare();
-    notYellowSquares();
-    tapeAndSquareTogether();
+    tapeOffByDefault();
+    yellowOnWhiteSheet();
+    yellowOnWhiteTape();
+    yellowOnBlackIgnored();
+    dullOrPaleYellowIgnored();
+    rotatedYellowOnWhite();
+    otherColoursOnWhiteIgnored();
+    twoYellowOnWhite();
+    backgroundCheckCanBeOff();
     yellowOff();
     drawing();
     if (failures) {

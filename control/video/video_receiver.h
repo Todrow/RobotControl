@@ -10,8 +10,9 @@ class QTimer;
 // GstVideoOverlay, so no frame ever crosses into Qt's paint path.
 //
 // Between the decoder and the sink each frame passes a pad probe that finds
-// white tape (yellow boxes) and yellow squares (magenta boxes) and draws them
-// into the frame itself (on the laptop; the robot only streams). Drawing into the frame rather than into a Qt widget is
+// bright yellow objects on a white background and draws magenta boxes around
+// them into the frame itself (on the laptop; the robot only streams). White
+// tape boxes (yellow) are available too but off by default, see tape_detector.h. Drawing into the frame rather than into a Qt widget is
 // deliberate: the sink owns a native window, and nothing Qt paints can sit
 // transparently on top of it.
 class VideoReceiver : public QObject {

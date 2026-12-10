@@ -76,6 +76,7 @@ void TapeDetector::downscale(int width, int height, Pixel pixel) {
     gray_.assign(n, 0);
     chroma_.assign(n, 0);
     yellow_.assign(n, 0);
+    white_.assign(n, 0);
     for (int wy = 0; wy < work_h_; ++wy) {
         const int y0 = static_cast<int>(static_cast<long long>(wy) * height / work_h_);
         const int y1 = std::max(y0 + 1, static_cast<int>(static_cast<long long>(wy + 1) * height / work_h_));
@@ -102,6 +103,8 @@ void TapeDetector::downscale(int width, int height, Pixel pixel) {
             chroma_[i] = static_cast<uint8_t>(std::max({avg.r, avg.g, avg.b}) - std::min({avg.r, avg.g, avg.b}));
             yellow_[i] = hue >= options_.yellow_hue_min && hue <= options_.yellow_hue_max &&
                          sat >= options_.yellow_min_saturation && val >= options_.yellow_min_value;
+            white_[i] = gray_[i] >= options_.white_bg_min_luma &&
+                        chroma_[i] <= options_.white_max_chroma;
         }
     }
 }
@@ -205,6 +208,25 @@ void TapeDetector::components(const Shape& shape, std::vector<Box>& found) {
     }
 }
 
+// True when the ring around a yellow object (work pixels) is mostly white.
+// Other yellow pixels in the ring are skipped: they are the object's own soft
+// edge or a neighbouring object, not background. The frame edge is skipped too.
+bool TapeDetector::onWhite(const Box& b) const {
+    const int w = work_w_, h = work_h_;
+    const int m = std::max(2, std::min(b.w, b.h) / 4);
+    const int x0 = b.x - m, y0 = b.y - m, x1 = b.x + b.w - 1 + m, y1 = b.y + b.h - 1 + m;
+    int white = 0, total = 0;
+    for (int y = std::max(0, y0); y <= std::min(h - 1, y1); ++y)
+        for (int x = std::max(0, x0); x <= std::min(w - 1, x1); ++x) {
+            if (x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h) continue;  // the object
+            const size_t i = static_cast<size_t>(y) * w + x;
+            if (yellow_[i]) continue;
+            ++total;
+            white += white_[i];
+        }
+    return total >= 8 && static_cast<float>(white) >= options_.white_bg_min_fraction * static_cast<float>(total);
+}
+
 // Back to full-frame pixels, with a pixel of slack around the marker.
 void TapeDetector::toFrame(const std::vector<Box>& work, int width, int height,
                            std::vector<Box>& out) const {
@@ -224,37 +246,44 @@ void TapeDetector::toFrame(const std::vector<Box>& work, int width, int height,
 void TapeDetector::analyse(int width, int height) {
     const size_t n = static_cast<size_t>(work_w_) * work_h_;
 
-    // White tape: bright and not coloured.
+    std::vector<Box> found;
+
+    // White tape: bright and not coloured. Off by default.
     std::array<uint32_t, 256> hist{};
     for (uint8_t v : gray_) ++hist[v];
     threshold_ = std::max(otsu(hist, static_cast<uint32_t>(n)), options_.min_threshold);
-    mask_.assign(n, 0);
-    for (size_t i = 0; i < n; ++i)
-        mask_[i] = gray_[i] > threshold_ && chroma_[i] <= options_.white_max_chroma ? 1 : 0;
-    close3x3();
-    std::vector<Box> found;
-    components({options_.min_fill, 0.0f}, found);
+    if (options_.detect_tape) {
+        mask_.assign(n, 0);
+        for (size_t i = 0; i < n; ++i)
+            mask_[i] = gray_[i] > threshold_ && chroma_[i] <= options_.white_max_chroma ? 1 : 0;
+        close3x3();
+        components({options_.min_fill, 0.0f}, found);
 
-    // A strip cut in two by a word is still one strip.
-    const int gap = std::max(1, static_cast<int>(options_.merge_gap_fraction * work_w_));
-    for (bool merged = true; merged;) {
-        merged = false;
-        for (size_t i = 0; i < found.size() && !merged; ++i)
-            for (size_t j = i + 1; j < found.size(); ++j)
-                if (near(found[i], found[j], gap)) {
-                    found[i] = unite(found[i], found[j]);
-                    found.erase(found.begin() + static_cast<long>(j));
-                    merged = true;
-                    break;
-                }
+        // A strip cut in two by a word is still one strip.
+        const int gap = std::max(1, static_cast<int>(options_.merge_gap_fraction * work_w_));
+        for (bool merged = true; merged;) {
+            merged = false;
+            for (size_t i = 0; i < found.size() && !merged; ++i)
+                for (size_t j = i + 1; j < found.size(); ++j)
+                    if (near(found[i], found[j], gap)) {
+                        found[i] = unite(found[i], found[j]);
+                        found.erase(found.begin() + static_cast<long>(j));
+                        merged = true;
+                        break;
+                    }
+        }
+        toFrame(found, width, height, boxes_);
     }
-    toFrame(found, width, height, boxes_);
 
-    // Yellow squares. Not merged: two squares side by side stay two squares.
+    // Bright yellow objects on white. Not merged: two side by side stay two.
     if (!options_.detect_yellow) return;
     mask_.assign(yellow_.begin(), yellow_.end());
     close3x3();
     components({options_.square_min_fill, options_.square_max_aspect}, found);
+    if (options_.require_white_background)
+        found.erase(std::remove_if(found.begin(), found.end(),
+                                   [this](const Box& b) { return !onWhite(b); }),
+                    found.end());
     toFrame(found, width, height, yellow_boxes_);
 }
 

@@ -149,8 +149,8 @@ GstPadProbeReturn VideoReceiver::markTape(GstPad* pad, GstPadProbeInfo* info, gp
     const int height = GST_VIDEO_FRAME_HEIGHT(&frame);
     const int stride = GST_VIDEO_FRAME_PLANE_STRIDE(&frame, 0);
     const int thickness = std::max(2, width / 320);  // ~4 px at 1280, 2 px at 640
-    // White tape -> yellow frame; yellow squares -> magenta frame (yellow on
-    // yellow would be invisible).
+    // Bright yellow on white -> magenta frame (yellow on yellow would be
+    // invisible). White tape -> yellow frame, only if detect_tape is enabled.
     for (const vision::Box& box : self->detector_.detectBgrx(data, width, height, stride))
         vision::drawYellowBox(data, width, height, stride, box, thickness);
     for (const vision::Box& box : self->detector_.yellowBoxes())

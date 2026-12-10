@@ -1,6 +1,6 @@
 @echo off
 rem Laptop-only check of marker highlighting: streams tests\marks_test.png
-rem (white tape + yellow squares) to the control app as if it were the robot camera.
+rem (yellow on white, yellow on black, white tape) to the control app as if it were the robot camera.
 rem Then run run_control.bat, IP 127.0.0.1, Connect. Close this window to stop.
 cd /d "%~dp0"
 set "PATH=C:\msys64\ucrt64\bin;%PATH%"
