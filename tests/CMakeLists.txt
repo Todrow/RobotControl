@@ -28,6 +28,9 @@ robot_test(test_explore ../robot/control/auto/explore.cpp
     ../robot/control/auto/planner.cpp ../robot/control/auto/path_follower.cpp)
 robot_test(test_stop_and_scan ../robot/control/auto/stop_and_scan.cpp)
 robot_test(test_logger ../robot/systems/rpi/logging/logger.cpp)
+# Laptop-side video marker: pure C++, so it is tested on every platform.
+robot_test(test_tape_detector ../control/vision/tape_detector.cpp)
+target_include_directories(test_tape_detector PRIVATE ../control)
 if(UNIX)
     robot_test(test_system_telemetry ../robot/systems/rpi/health/system_telemetry.cpp)
 endif()

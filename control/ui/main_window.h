@@ -86,6 +86,7 @@ private:
     QPushButton* explore_button_ = nullptr;
     QPushButton* map_button_ = nullptr;
     QPushButton* reset_button_ = nullptr;
+    QPushButton* tape_button_ = nullptr;
     QTimer* tick_timer_ = nullptr;
 
     QElapsedTimer uptime_;

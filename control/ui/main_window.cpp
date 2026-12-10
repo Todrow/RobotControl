@@ -161,6 +161,17 @@ void MainWindow::buildConnectBar() {
         dialog->show();
     });
 
+    // Marker highlighting in the video: yellow boxes around white tape, magenta
+    // boxes around yellow squares. Done on this laptop only.
+    tape_button_ = new QPushButton(QStringLiteral("Marks"), bar_);
+    tape_button_->setCheckable(true);
+    tape_button_->setChecked(video_.tapeDetection());
+    tape_button_->setToolTip(QStringLiteral("Highlight white tape (yellow) and yellow squares (magenta)"));
+    connect(tape_button_, &QPushButton::toggled, this, [this](bool on) {
+        video_.setTapeDetection(on);
+        video_widget_->setFocus();  // keep the keys driving the robot
+    });
+
     auto* layout = new QHBoxLayout(bar_);
     layout->setContentsMargins(10, 6, 10, 6);
     layout->setSpacing(6);
@@ -179,6 +190,7 @@ void MainWindow::buildConnectBar() {
     layout->addWidget(map_button_);
     layout->addWidget(reset_button_);
     layout->addWidget(logs_button);
+    layout->addWidget(tape_button_);
     bar_->adjustSize();
     bar_->show();
 }
